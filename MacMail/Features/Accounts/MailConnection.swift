@@ -695,7 +695,10 @@ final class LinkedAccounts {
             // relaunch and the reconciler can release snoozes set before
             // this launch.
             do {
-                let muted = try await localStore.database.fetchMutedThreadIDs()
+                guard let db = localStore.database else {
+                    throw LinkMailError.message("The local mail database is unavailable.")
+                }
+                let muted = try await db.fetchMutedThreadIDs()
                 mutedThreadIDs = Set(muted)
             } catch {
                 recordOutboxIssue("Mute hydration failed: \(error.localizedDescription)")
