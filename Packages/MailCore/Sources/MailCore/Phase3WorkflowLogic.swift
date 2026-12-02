@@ -155,11 +155,13 @@ public enum CommitmentDateParser {
             // Locale weekday symbols (e.g. French "mardi") — bare form only.
             // Symbols come from the injected locale, not the calendar's, so
             // callers control localization.
+            var localeCalendar = cal
+            localeCalendar.locale = locale
             var localeSymbols: [(symbol: String, weekday: Int)] = []
-            for (index, symbol) in locale.weekdaySymbols.enumerated() {
+            for (index, symbol) in localeCalendar.weekdaySymbols.enumerated() {
                 localeSymbols.append((symbol.lowercased(), index + 1))
             }
-            for (index, symbol) in locale.shortWeekdaySymbols.enumerated() {
+            for (index, symbol) in localeCalendar.shortWeekdaySymbols.enumerated() {
                 let trimmed = symbol.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
                 localeSymbols.append((trimmed, index + 1))
             }
@@ -182,9 +184,11 @@ public enum CommitmentDateParser {
                            "august", "september", "october", "november", "december"]
             // Month names come from the injected locale, not the calendar's,
             // so callers control localization.
+            var localeCalendar = cal
+            localeCalendar.locale = locale
             var months: [String] = english
-            months.append(contentsOf: locale.monthSymbols.map { $0.lowercased() })
-            months.append(contentsOf: locale.shortMonthSymbols.map { $0.lowercased() })
+            months.append(contentsOf: localeCalendar.monthSymbols.map { $0.lowercased() })
+            months.append(contentsOf: localeCalendar.shortMonthSymbols.map { $0.lowercased() })
             let monthIndex: (String) -> Int? = { token in
                 months.firstIndex(of: token).map { $0 % 12 + 1 }
             }
