@@ -311,20 +311,19 @@ private struct ComposeEditor: View {
     }
 
     private func queue(_ date: Date) {
-        guard linked.accounts.contains(where: { $0.id == draft.account }), date <= .now else {
+        guard linked.accounts.contains(where: { $0.id == draft.account }) else {
             draft.queuedFor = date
             if save() { close() } else { draft.queuedFor = nil }
             return
         }
-        sending = true
-        issue = nil
+        // All sends go through the durable outbox (CMP-09/10): an immediate
+        // send becomes an undo-window job (SCH-01), a future date becomes a
+        // scheduled job (SCH-02). The dispatcher promotes and delivers them.
+        if date > .now { draft.queuedFor = date }
+        if !save() { return }
         Task {
-            defer { sending = false }
-            do {
-                try await linked.send(draft, store: store)
-                try store.discard(draft.id)
-                close()
-            } catch { issue = error.localizedDescription }
+            await linked.enqueueSend(draft)
+            close()
         }
     }
 

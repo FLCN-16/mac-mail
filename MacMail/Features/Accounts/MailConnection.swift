@@ -521,8 +521,18 @@ final class LinkedAccounts {
             guard let db = localStore.database,
                   let accountID = id.split(separator: ":").first.map(String.init) else { return }
             let status = date == nil ? "canceled" : "active"
-            try? await db.upsertSnooze(SnoozeRecord(id: "snooze-\(id)", threadID: id, accountID: accountID, wakeAt: date ?? .now, status: status))
+            do {
+                try await db.upsertSnooze(SnoozeRecord(id: "snooze-\(id)", threadID: id, accountID: accountID, wakeAt: date ?? .now, status: status))
+            } catch {
+                recordOutboxIssue("Snooze change failed: \(error.localizedDescription)")
+            }
         }
+    }
+
+    /// Releases the in-session snooze hide for a thread the reconciler has
+    /// fulfilled in the DB — the thread reappears without a reload.
+    func clearSnooze(threadID: String) {
+        snoozedUntil.removeValue(forKey: threadID)
     }
 
     func setFlagged(_ id: String, flagged: Bool) {
@@ -561,8 +571,75 @@ final class LinkedAccounts {
 
     func isHiddenFromInbox(_ id: String, now: Date = .now) -> Bool {
         if archivedIDs.contains(id) || trashedIDs.contains(id) { return true }
+        if mutedThreadIDs.contains(id) { return true }
         if let wake = snoozedUntil[id], wake > now { return true }
         return false
+    }
+
+    // MARK: - Outbox & Undo-Send (CMP-09, CMP-10, SCH-01/02)
+
+    /// Last outbox/dispatch problem, surfaced for the UI (no silent swallowing).
+    private(set) var outboxIssue: String?
+
+    func recordOutboxIssue(_ message: String) {
+        outboxIssue = message
+    }
+
+    /// Configurable undo-send window in seconds (SCH-01); 0 sends immediately.
+    var undoSendDelay: TimeInterval {
+        get { defaults.double(forKey: "undoSendDelay") }
+        set { defaults.set(newValue, forKey: "undoSendDelay") }
+    }
+
+    /// Routes a draft through the durable outbox instead of sending inline:
+    /// future `queuedFor` dates become `.scheduled`, an undo window becomes
+    /// `.undoWindow`, otherwise the job is `.queued` for the next dispatch
+    /// pass. The dispatcher owns the queued→sending→sent/failed pipeline.
+    func enqueueSend(_ draft: MailDraft) async {
+        guard let db = localStore.database else { return }
+        let payload = (try? JSONEncoder().encode(draft)).flatMap { String(data: $0, encoding: .utf8) }
+        guard let payload else {
+            recordOutboxIssue("Could not serialize the queued message.")
+            return
+        }
+        var job = OutboxJobRecord(
+            draftID: draft.id.uuidString,
+            accountID: draft.account,
+            payloadSnapshotJSON: payload,
+            payloadHash: String(payload.hashValue),
+            status: .queued
+        )
+        if let queuedFor = draft.queuedFor, queuedFor > .now {
+            job.status = .scheduled
+            job.scheduledAt = queuedFor
+        } else if undoSendDelay > 0 {
+            job.status = .undoWindow
+            job.undoUntil = .now.addingTimeInterval(undoSendDelay)
+        }
+        do {
+            try await db.upsertOutboxJob(job)
+        } catch {
+            recordOutboxIssue("Could not queue the message: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Mute (INB-08)
+
+    /// Session mirror of the DB mute flag so the inbox hides muted threads
+    /// immediately, matching the snapshot filter's `is_muted = 0`.
+    private(set) var mutedThreadIDs: Set<String> = []
+
+    func setMuted(_ id: String, muted: Bool) {
+        if muted { mutedThreadIDs.insert(id) } else { mutedThreadIDs.remove(id) }
+        guard let db = localStore.database,
+              let accountID = id.split(separator: ":").first.map(String.init) else { return }
+        Task {
+            do {
+                try await db.setThreadMuted(threadID: id, accountID: accountID, muted: muted)
+            } catch {
+                recordOutboxIssue("Mute change failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     func performOneClickUnsubscribe(_ url: URL) async throws {
@@ -614,6 +691,15 @@ final class LinkedAccounts {
                 flagOverrides: initialFlags,
                 readOverrides: initialReads
             )
+            // Hydrate session mirrors from durable state so mute survives
+            // relaunch and the reconciler can release snoozes set before
+            // this launch.
+            do {
+                let muted = try await localStore.database.fetchMutedThreadIDs()
+                mutedThreadIDs = Set(muted)
+            } catch {
+                recordOutboxIssue("Mute hydration failed: \(error.localizedDescription)")
+            }
         }
     }
 
