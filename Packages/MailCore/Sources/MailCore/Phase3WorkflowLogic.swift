@@ -222,13 +222,17 @@ public enum CommitmentDateParser {
                 var components = DateComponents()
                 components.day = day
                 components.month = month
+                var explicitYear = false
                 if let last = yearToken, let year = Int(last.filter(\.isNumber)), year >= 2000 {
                     components.year = year
+                    explicitYear = true
+                } else {
+                    // Assume this year; roll forward below when already past.
+                    components.year = cal.component(.year, from: now)
                 }
-                guard let candidate = cal.date(from: components) else { continue }
+                guard var resolved = cal.date(from: components) else { continue }
                 // A bare month-day in the past rolls to next year.
-                var resolved = candidate
-                if resolved < now, components.year == nil {
+                if resolved < now, !explicitYear {
                     components.year = cal.component(.year, from: now) + 1
                     resolved = cal.date(from: components) ?? resolved
                 }
