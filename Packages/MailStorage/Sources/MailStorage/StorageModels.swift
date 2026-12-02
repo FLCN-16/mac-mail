@@ -602,6 +602,13 @@ public struct MessageRecord: Identifiable, Codable, Equatable, Sendable {
     public var receivedAt: Date
     public var updatedAt: Date
 
+    /// Returns a copy re-parented onto another thread (thread assignment).
+    public func withThreadID(_ newThreadID: String) -> MessageRecord {
+        var copy = self
+        copy.threadID = newThreadID
+        return copy
+    }
+
     public init(
         id: String = UUID().uuidString,
         accountID: String,
@@ -1719,5 +1726,26 @@ public struct PersistedMessageBatchItem: @unchecked Sendable {
         self.unsubscribeMailto = unsubscribeMailto
         self.supportsOneClickUnsubscribe = supportsOneClickUnsubscribe
         self.listID = listID
+    }
+
+    /// Returns a copy carrying a re-threaded message (thread assignment may
+    /// change the thread ID after the item was first built).
+    public func withMessage(_ newMessage: MessageRecord) -> PersistedMessageBatchItem {
+        PersistedMessageBatchItem(
+            message: newMessage,
+            threadCategory: threadCategory,
+            folderMemberships: folderMemberships,
+            attachments: attachments,
+            inlinePictures: inlinePictures,
+            senderAvatarURL: senderAvatarURL,
+            senderAvatarMimeType: senderAvatarMimeType,
+            senderAvatarData: senderAvatarData,
+            senderAvatarSourceKind: senderAvatarSourceKind,
+            isVerifiedBIMI: isVerifiedBIMI,
+            unsubscribeURL: unsubscribeURL,
+            unsubscribeMailto: unsubscribeMailto,
+            supportsOneClickUnsubscribe: supportsOneClickUnsubscribe,
+            listID: listID
+        )
     }
 }

@@ -251,6 +251,9 @@ final class LocalMailStore {
                     accountID: envelope.accountID,
                     threadID: envelope.id,
                     providerMessageID: envelope.id,
+                    internetMessageID: envelope.internetMessageID,
+                    inReplyTo: envelope.inReplyTo,
+                    references: envelope.references,
                     fromName: senderParsed.name,
                     fromAddress: senderParsed.address.isEmpty ? envelope.sender : senderParsed.address,
                     replyTo: replyToList,
@@ -334,7 +337,39 @@ final class LocalMailStore {
             return output
         }.value
 
-        if let result = try? await database.saveMessagesBatch(prepared.map(\.item)) {
+        // Real threading (RD-01): assign every message in the batch to a
+        // thread — reply chains first, normalized-subject fallback within the
+        // account — against indexes from earlier sync batches, then repair any
+        // chain inversions left by out-of-order delivery.
+        var preparedItems = prepared.map(\.item)
+        do {
+            let prior = try await database.fetchThreadingIndexes(accountID: account.id)
+            let incoming = preparedItems.map { item in
+                ThreadAssigner.Incoming(
+                    messageID: item.message.id,
+                    accountID: item.message.accountID,
+                    subject: item.message.subject,
+                    internetMessageID: item.message.internetMessageID,
+                    inReplyTo: item.message.inReplyTo,
+                    references: item.message.references,
+                    receivedAt: item.message.receivedAt
+                )
+            }
+            let assignment = ThreadAssigner.assign(incoming, prior: prior)
+            let threadByMessageID = Dictionary(
+                assignment.assignments.map { ($0.messageID, $0.threadID) },
+                uniquingKeysWith: { _, rhs in rhs }
+            )
+            for index in preparedItems.indices {
+                let message = preparedItems[index].message
+                if let assigned = threadByMessageID[message.id], assigned != message.threadID {
+                    preparedItems[index] = preparedItems[index].withMessage(
+                        message.withThreadID(assigned)
+                    )
+                }
+            }
+            let result = try await database.saveMessagesBatch(preparedItems)
+            try await database.reconcileThreadChains(accountID: account.id)
             for updatedSender in result.senders {
                 sendersByKey["\(account.id)|\(updatedSender.email)"] = updatedSender
                 sendersByKey[updatedSender.email] = updatedSender
@@ -345,6 +380,11 @@ final class LocalMailStore {
             for entry in prepared where threadCategoryByThreadID[entry.threadID] == nil {
                 threadCategoryByThreadID[entry.threadID] = entry.category
             }
+        } catch {
+            // Surface rather than swallow (spec: remove the silent try? pattern);
+            // persistence continues so the message is never lost.
+            initializationError = "Threading update failed: \(error.localizedDescription)"
+            try? await database.saveMessagesBatch(prepared.map(\.item))
         }
     }
 
@@ -630,6 +670,34 @@ final class LocalMailStore {
             hasFullBody: message.isBodyDownloaded,
             providerUID: uidFromID
         )
+    }
+
+    /// Loads every message of the thread containing `messageID` as
+    /// lightweight envelopes, oldest first — the viewer's grouped-thread
+    /// source (RD-01). The anchor message comes back with its siblings.
+    func loadThreadEnvelopes(containingMessageID messageID: String) async -> [InboxEnvelope] {
+        guard let database else { return [] }
+        let records: [MessageRecord]
+        let attachmentsByMessageID: [String: [AttachmentRecord]]
+        do {
+            records = try await database.fetchThreadMessages(containingMessageID: messageID)
+            var attachments: [String: [AttachmentRecord]] = [:]
+            for record in records {
+                attachments[record.id] = try await database.fetchAttachments(messageID: record.id)
+            }
+            attachmentsByMessageID = attachments
+        } catch {
+            // Surface rather than swallow: the viewer falls back to the
+            // single selected message when thread loading fails.
+            initializationError = "Thread load failed: \(error.localizedDescription)"
+            return []
+        }
+        return records.map { record in
+            Self.buildLightweightEnvelope(
+                message: record,
+                attachments: attachmentsByMessageID[record.id] ?? []
+            )
+        }
     }
 
     private func classifyCategory(for envelope: InboxEnvelope) -> String {

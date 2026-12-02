@@ -115,6 +115,10 @@ struct InboxEnvelope: Identifiable, Sendable {
     var hasFullBody: Bool = true
     var providerUID: UInt32? = nil
     var sequenceNumber: UInt32? = nil
+    // RFC 5322 threading headers (RD-01); angle brackets stripped.
+    var internetMessageID: String? = nil
+    var inReplyTo: String? = nil
+    var references: [String] = []
 }
 
 private enum CredentialVault {
@@ -717,7 +721,7 @@ final class LinkedAccounts {
         throw LinkMailError.message("This message is no longer available in INBOX.")
     }
 
-    private func extractIMAPHeadersAndAddresses(from info: MessageInfo) -> (rawHeaders: [MailCore.HeaderField], to: String, cc: String, replyAddress: String, hasListHeader: Bool) {
+    private func extractIMAPHeadersAndAddresses(from info: MessageInfo) -> (rawHeaders: [MailCore.HeaderField], to: String, cc: String, replyAddress: String, hasListHeader: Bool, threadHeaders: ThreadHeaderScanner.ThreadHeaders) {
         var rawHeaders: [MailCore.HeaderField] = []
         if let ordered = info.additionalHeaderFields, !ordered.isEmpty {
             rawHeaders = ordered.map { MailCore.HeaderField(name: $0.name, value: $0.value) }
@@ -735,7 +739,14 @@ final class LinkedAccounts {
         let ccAddresses = info.ccAddresses.mailboxes.map(\.address).joined(separator: ", ")
         let replyAddress = (info.replyToAddresses.isEmpty ? info.fromAddresses : info.replyToAddresses).mailboxes.map(\.address).joined(separator: ", ")
         let hasListHeader = rawHeaders.contains { ["list-id", "list-unsubscribe"].contains($0.name.lowercased()) }
-        return (rawHeaders, toAddresses, ccAddresses, replyAddress, hasListHeader)
+        // Prefer the typed ENVELOPE fields; fall back to scanning the raw list.
+        let scanned = ThreadHeaderScanner.scan(rawHeaders)
+        let threadHeaders = ThreadHeaderScanner.ThreadHeaders(
+            messageID: info.messageId.map { ThreadHeaderScanner.sanitizeID("\($0)") } ?? scanned.messageID,
+            inReplyTo: info.inReplyTo.map { ThreadHeaderScanner.sanitizeID("\($0)") } ?? scanned.inReplyTo,
+            references: info.references.map { $0.map { ThreadHeaderScanner.sanitizeID("\($0)") } } ?? scanned.references
+        )
+        return (rawHeaders, toAddresses, ccAddresses, replyAddress, hasListHeader, threadHeaders)
     }
 
     private func buildMinimalIMAPEnvelope(
@@ -764,7 +775,10 @@ final class LinkedAccounts {
             rawHeaders: meta.rawHeaders,
             hasFullBody: false,
             providerUID: uid.value,
-            sequenceNumber: info.sequenceNumber.value
+            sequenceNumber: info.sequenceNumber.value,
+            internetMessageID: meta.threadHeaders.messageID,
+            inReplyTo: meta.threadHeaders.inReplyTo,
+            references: meta.threadHeaders.references
         )
     }
 
@@ -822,7 +836,10 @@ final class LinkedAccounts {
             rawHeaders: meta.rawHeaders,
             hasFullBody: true,
             providerUID: uid.value,
-            sequenceNumber: info.sequenceNumber.value
+            sequenceNumber: info.sequenceNumber.value,
+            internetMessageID: meta.threadHeaders.messageID,
+            inReplyTo: meta.threadHeaders.inReplyTo,
+            references: meta.threadHeaders.references
         )
     }
 
@@ -1052,6 +1069,7 @@ final class LinkedAccounts {
         let rawHeaders = (message.internetMessageHeaders ?? []).map {
             MailCore.HeaderField(name: $0.name, value: $0.value ?? "")
         }
+        let threadHeaders = ThreadHeaderScanner.scan(rawHeaders)
         return InboxEnvelope(accountID: account.id, flagged: message.flag?.flagStatus == "flagged",
                              subscription: rawHeaders.contains { ["list-id", "list-unsubscribe"].contains($0.name.lowercased()) } || (rawContent ?? "").localizedCaseInsensitiveContains("unsubscribe"),
                              id: "\(account.id):\(message.id)", subject: message.subject ?? "(No subject)",
@@ -1064,7 +1082,10 @@ final class LinkedAccounts {
                              inlineImages: inlineImages,
                              attachments: attachments,
                              rawHeaders: rawHeaders,
-                             hasFullBody: includeBody)
+                             hasFullBody: includeBody,
+                             internetMessageID: threadHeaders.messageID,
+                             inReplyTo: threadHeaders.inReplyTo,
+                             references: threadHeaders.references)
     }
 
     private func persist() {

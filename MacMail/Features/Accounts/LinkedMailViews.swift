@@ -909,6 +909,8 @@ private struct SelectedEmailViewerPane: View {
     @State private var fullMessageRetryID = UUID()
     @State private var replyStatus: [String: String] = [:]
     @State private var threadCacheBox = ThreadCacheBox()
+    @State private var threadSiblings: [InboxEnvelope] = []
+    @State private var threadSiblingsAnchorID: String?
 
     @MainActor
     private final class ThreadCacheBox {
@@ -921,7 +923,7 @@ private struct SelectedEmailViewerPane: View {
                 let message = (selectedFullEnvelope?.id == baseMessage.id ? selectedFullEnvelope : nil) ?? baseMessage
                 let sourceAccount = accounts.first { $0.id == message.accountID } ?? accounts.first
                 let accountTint = sourceAccount?.setup.map { Color(accountRGB: $0.color) } ?? sourceAccount?.provider.tint ?? .accentColor
-                let thread = resolvedThread(for: message, account: sourceAccount)
+                let thread = resolvedThread(for: message, account: sourceAccount, siblings: threadSiblingsAnchorID == message.id ? threadSiblings : [])
 
                 EmailViewer(
                     thread: thread,
@@ -970,6 +972,16 @@ private struct SelectedEmailViewerPane: View {
                     onClose: { selection = nil }
                 )
                 .id(message.id)
+                .task(id: message.id) {
+                    // Real threading (RD-01): fetch the message's thread siblings
+                    // so the viewer renders the full conversation. Empty result
+                    // means the DB lookup failed or found nothing — keep the
+                    // single-message thread.
+                    let siblings = await linked.localStore.loadThreadEnvelopes(containingMessageID: message.id)
+                    guard !siblings.isEmpty else { return }
+                    threadSiblings = siblings
+                    threadSiblingsAnchorID = message.id
+                }
                 .overlay(alignment: .top) {
                     if loadingFullMessageID == message.id {
                         HStack(spacing: 8) {
@@ -1078,7 +1090,7 @@ private struct SelectedEmailViewerPane: View {
         }
     }
 
-    private func resolvedThread(for envelope: InboxEnvelope, account: MailIdentity?) -> EmailThread {
+    private func resolvedThread(for envelope: InboxEnvelope, account: MailIdentity?, siblings: [InboxEnvelope]) -> EmailThread {
         var hasher = Hasher()
         hasher.combine(envelope.id)
         hasher.combine(envelope.hasFullBody)
@@ -1088,16 +1100,19 @@ private struct SelectedEmailViewerPane: View {
         hasher.combine(envelope.attachments.count)
         hasher.combine(envelope.unread)
         hasher.combine(account?.id)
+        // Sibling identity + freshness: any body/download change in the
+        // conversation invalidates the cached thread.
+        hasher.combine(siblings.map { "\($0.id):\($0.hasFullBody):\($0.body?.count ?? 0):\($0.htmlBody?.count ?? 0)" })
         let signature = hasher.finalize()
         if let cached = threadCacheBox.entry, cached.id == envelope.id && cached.signature == signature {
             return cached.thread
         }
-        let thread = emailThread(from: envelope, account: account)
+        let thread = emailThread(from: envelope, account: account, siblings: siblings)
         threadCacheBox.entry = (envelope.id, signature, thread)
         return thread
     }
 
-    private func emailThread(from envelope: InboxEnvelope, account: MailIdentity?) -> EmailThread {
+    private func emailThread(from envelope: InboxEnvelope, account: MailIdentity?, siblings: [InboxEnvelope] = []) -> EmailThread {
         let senderParticipant = MIMEParser.parseParticipantList(envelope.sender).first
             ?? EmailParticipant(name: envelope.sender, address: envelope.replyAddress)
         let fallbackTo = account.map { [EmailParticipant(name: $0.name, address: $0.address)] } ?? []
@@ -1127,13 +1142,40 @@ private struct SelectedEmailViewerPane: View {
             attachments: envelope.attachments,
             rawHeaders: envelope.rawHeaders.isEmpty ? defaultHeaders : envelope.rawHeaders
         )
+        // Siblings arrive oldest-first from the DB; the selected (often
+        // hydrated) message takes its chronological place among them.
+        let siblingMessages = siblings.compactMap { sibling -> EmailMessage? in
+            guard sibling.id != envelope.id else { return nil }
+            let siblingSender = MIMEParser.parseParticipantList(sibling.sender).first
+                ?? EmailParticipant(name: sibling.sender, address: sibling.replyAddress)
+            let siblingTo = sibling.toAddresses.isEmpty
+                ? fallbackTo
+                : MIMEParser.parseParticipantList(sibling.toAddresses)
+            return EmailMessage(
+                id: sibling.id,
+                sender: siblingSender,
+                to: siblingTo,
+                cc: MIMEParser.parseParticipantList(sibling.ccAddresses),
+                replyTo: MIMEParser.parseParticipantList(sibling.replyAddress),
+                subject: sibling.subject,
+                sentAt: sibling.received,
+                formattedTime: sibling.received?.formatted(date: .abbreviated, time: .shortened) ?? "",
+                isUnread: sibling.unread,
+                textBody: sibling.body ?? sibling.snippet,
+                htmlBody: sibling.htmlBody,
+                inlineImages: sibling.inlineImages,
+                attachments: sibling.attachments,
+                rawHeaders: sibling.rawHeaders
+            )
+        }
+        let allMessages = (siblingMessages + [message]).sorted { ($0.sentAt ?? .distantPast) < ($1.sentAt ?? .distantPast) }
         return EmailThread(
-            id: envelope.id,
+            id: siblings.isEmpty ? envelope.id : siblings.first?.id ?? envelope.id,
             accountName: account?.name ?? "Mailbox",
             accountColorRGB: account?.setup?.color,
             subject: envelope.subject,
             primarySender: senderParticipant,
-            messages: [message],
+            messages: allMessages,
             isNewsletterLike: envelope.subscription
         )
     }
