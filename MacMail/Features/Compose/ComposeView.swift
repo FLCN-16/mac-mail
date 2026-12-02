@@ -1,4 +1,5 @@
 import FoundationModels
+import MailStorage
 import SwiftUI
 import UniformTypeIdentifiers
 
