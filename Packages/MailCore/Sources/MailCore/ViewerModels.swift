@@ -1,6 +1,8 @@
 import Foundation
 import Observation
+#if canImport(os)
 import os
+#endif
 
 /// User-selectable layout modes for reading conversations and messages.
 public enum EmailViewMode: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -179,7 +181,7 @@ public struct EmailMessage: Identifiable, Equatable, Sendable {
             var sanitizedHTML: SanitizedHTMLResult??
             var readablePlainText: String?
         }
-        let lock = OSAllocatedUnfairLock(initialState: State())
+        let lock = MailLock(initialState: State())
     }
 
     public let id: String

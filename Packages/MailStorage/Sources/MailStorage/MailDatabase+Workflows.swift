@@ -192,6 +192,19 @@ extension MailDatabase {
         )
     }
 
+    public func fetchOutboxJob(id: String) throws -> OutboxJobRecord? {
+        try conn.queryOne(
+            "SELECT * FROM outbox_jobs WHERE id = ?;",
+            arguments: [.init(id)],
+            map: Self.mapOutboxJobRow
+        )
+    }
+
+    /// Removes a job (cancel) without touching the draft.
+    public func dequeueOutboxJob(id: String) throws {
+        try conn.run("DELETE FROM outbox_jobs WHERE id = ?;", arguments: [.init(id)])
+    }
+
     public func recordSentDraft(_ sent: SentDraftRecord) throws {
         try conn.run(
             """
@@ -234,6 +247,12 @@ extension MailDatabase {
                 .init(signature.htmlBody), .init(signature.plainBody), .optional(signature.cloudID), .init(signature.updatedAt)
             ]
         )
+    }
+
+    /// Removes a signature by id; referenced identities keep their (now
+    /// dangling) signature_id, which reads as "no signature".
+    public func deleteSignature(id: String) throws {
+        try conn.run("DELETE FROM signatures WHERE id = ?;", arguments: [.init(id)])
     }
 
     public func fetchSignatures(accountID: String? = nil) throws -> [SignatureRecord] {
@@ -284,6 +303,11 @@ extension MailDatabase {
                 .init(template.subjectTemplate), .init(template.bodyTemplate), .optional(template.cloudID), .init(template.updatedAt)
             ]
         )
+    }
+
+    /// Removes a template by id.
+    public func deleteTemplate(id: String) throws {
+        try conn.run("DELETE FROM templates WHERE id = ?;", arguments: [.init(id)])
     }
 
     public func fetchTemplates(accountID: String? = nil) throws -> [TemplateRecord] {
@@ -365,6 +389,11 @@ extension MailDatabase {
         }
     }
 
+    public func deleteRule(id: String) throws {
+        // rule_verdicts rows cascade; history for a deleted rule is gone by design.
+        try conn.run("DELETE FROM rules WHERE id = ?;", arguments: [.init(id)])
+    }
+
     public func recordRuleVerdict(_ verdict: RuleVerdictRecord) throws {
         try conn.run(
             """
@@ -411,22 +440,43 @@ extension MailDatabase {
         )
     }
 
+    static func mapSnoozeRow(_ row: SQLiteRow) throws -> SnoozeRecord {
+        SnoozeRecord(
+            id: try row.string("id"),
+            threadID: try row.string("thread_id"),
+            accountID: try row.string("account_id"),
+            wakeAt: try row.date("wake_at"),
+            timezoneID: try row.string("timezone_id"),
+            originalFolderID: try row.optionalString("original_folder_id"),
+            status: try row.string("status"),
+            createdAt: try row.date("created_at")
+        )
+    }
+
     public func fetchDueSnoozes(asOf date: Date = .now) throws -> [SnoozeRecord] {
         try conn.query(
             "SELECT * FROM snoozes WHERE status = 'active' AND wake_at <= ? ORDER BY wake_at ASC;",
-            arguments: [.init(date)]
-        ) { row in
-            SnoozeRecord(
-                id: try row.string("id"),
-                threadID: try row.string("thread_id"),
-                accountID: try row.string("account_id"),
-                wakeAt: try row.date("wake_at"),
-                timezoneID: try row.string("timezone_id"),
-                originalFolderID: try row.optionalString("original_folder_id"),
-                status: try row.string("status"),
-                createdAt: try row.date("created_at")
-            )
-        }
+            arguments: [.init(date)],
+            map: Self.mapSnoozeRow
+        )
+    }
+
+    /// All active snoozes regardless of wake time — reconciler input.
+    public func fetchActiveSnoozes() throws -> [SnoozeRecord] {
+        try conn.query(
+            "SELECT * FROM snoozes WHERE status = 'active' ORDER BY wake_at ASC;",
+            map: Self.mapSnoozeRow
+        )
+    }
+
+    /// IDs of muted threads — the app mirrors these into its session-level
+    /// hide set at launch.
+    public func fetchMutedThreadIDs(accountID: String? = nil) throws -> [String] {
+        let sql = accountID == nil
+            ? "SELECT id FROM threads WHERE is_muted = 1;"
+            : "SELECT id FROM threads WHERE is_muted = 1 AND account_id = ?;"
+        let args: [SQLiteValue] = accountID.map { [.init($0)] } ?? []
+        return try conn.query(sql, arguments: args) { try $0.string("id") }
     }
 
     public func upsertReminder(_ reminder: ReminderRecord) throws {

@@ -1,6 +1,12 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+@preconcurrency import Crypto
+#endif
 import Foundation
+#if canImport(Darwin)
 import Security
+#endif
 import SQLite3
 
 // Extended SQLite I/O error codes (defined as bitwise-OR macros in sqlite3.h)
@@ -15,6 +21,7 @@ private let SQLITE_IOERR_SHMMAP: Int32 = SQLITE_IOERR | (21 << 8)
 
 // MARK: - Keychain Master Key Management
 
+#if canImport(Darwin)
 public enum DatabaseKeyManager {
     public static let defaultService = "com.example.macmail.database"
     public static let defaultAccount = "mail.sqlite.master-key"
@@ -108,6 +115,67 @@ public enum DatabaseKeyManager {
         SecItemDelete(query as CFDictionary)
     }
 }
+#else
+/// Non-Darwin fallback (local test runs only): stores the master key in a
+/// user-directory file instead of the Keychain. Same API surface.
+public enum DatabaseKeyManager {
+    public static let defaultService = "com.example.macmail.database"
+    public static let defaultAccount = "mail.sqlite.master-key"
+
+    private static func keyURL(service: String, account: String) -> URL {
+        let base = ProcessInfo.processInfo.environment["MACMAIL_TEST_KEY_DIR"]
+            ?? FileManager.default.temporaryDirectory.path
+        return URL(fileURLWithPath: base, isDirectory: true)
+            .appending(path: "\(service)-\(account).key", directoryHint: .notDirectory)
+    }
+
+    public static func loadOrCreateKey(
+        service: String = defaultService,
+        account: String = defaultAccount,
+        accessGroup: String? = nil
+    ) throws -> SymmetricKey {
+        if let existing = try readKey(service: service, account: account, accessGroup: accessGroup) {
+            return existing
+        }
+        let newKey = SymmetricKey(size: .bits256)
+        try saveKey(newKey, service: service, account: account, accessGroup: accessGroup)
+        return newKey
+    }
+
+    public static func readKey(
+        service: String = defaultService,
+        account: String = defaultAccount,
+        accessGroup: String? = nil
+    ) throws -> SymmetricKey? {
+        let url = keyURL(service: service, account: account)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data = try Data(contentsOf: url)
+        guard data.count == 32 else {
+            throw MailStorageError.invalidData("Database key file has wrong size (\(data.count)).")
+        }
+        return SymmetricKey(data: data)
+    }
+
+    public static func saveKey(
+        _ key: SymmetricKey,
+        service: String = defaultService,
+        account: String = defaultAccount,
+        accessGroup: String? = nil
+    ) throws {
+        let url = keyURL(service: service, account: account)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try key.withUnsafeBytes { Data($0) }.write(to: url, options: .atomic)
+    }
+
+    public static func deleteKey(
+        service: String = defaultService,
+        account: String = defaultAccount,
+        accessGroup: String? = nil
+    ) {
+        try? FileManager.default.removeItem(at: keyURL(service: service, account: account))
+    }
+}
+#endif
 
 // MARK: - Block-Level AES-256-GCM Cipher
 
@@ -207,7 +275,20 @@ enum EncryptedBlockCipher {
         try writer.close()
         try reader.close()
 
+        try Self.replaceFile(at: url, withItemAt: tempURL)
+    }
+
+    /// `FileManager.replaceItemAt` deletes the destination and then throws on
+    /// non-Darwin Foundation; macOS keeps the atomic replace, Linux uses remove+move.
+    private static func replaceFile(at url: URL, withItemAt tempURL: URL) throws {
+        #if canImport(Darwin)
         _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
+        #else
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: url)
+        #endif
     }
 }
 

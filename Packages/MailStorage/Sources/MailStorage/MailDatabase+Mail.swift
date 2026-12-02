@@ -130,6 +130,24 @@ extension MailDatabase {
         )
     }
 
+    /// Removes an alias. The account's last identity is protected — every
+    /// account needs at least one sending address.
+    public func deleteIdentity(id: String) throws {
+        guard let identity = try conn.queryOne(
+            "SELECT * FROM identities WHERE id = ?;",
+            arguments: [.init(id)],
+            map: Self.mapIdentityRow
+        ) else { return }
+        let remaining = try conn.queryOne(
+            "SELECT COUNT(*) AS n FROM identities WHERE account_id = ? AND id != ?;",
+            arguments: [.init(identity.accountID), .init(id)]
+        ) { try $0.int("n") } ?? 0
+        guard remaining > 0 else {
+            throw MailStorageError.invalidData("An account needs at least one sending address.")
+        }
+        try conn.run("DELETE FROM identities WHERE id = ?;", arguments: [.init(id)])
+    }
+
     public func upsertAddress(_ address: AddressRecord) throws {
         try upsertAddressInternal(address)
     }
@@ -1022,6 +1040,11 @@ extension MailDatabase {
         )
     }
 
+    /// Removes a user-defined smart tab (INB-03). System tabs are protected.
+    public func deleteInboxTab(id: String) throws {
+        try conn.run("DELETE FROM inbox_tabs WHERE id = ? AND is_system = 0;", arguments: [.init(id)])
+    }
+
     public func upsertTag(_ tag: TagRecord) throws {
         if let accountID = tag.accountID {
             try conn.run(
@@ -1845,6 +1868,93 @@ extension MailDatabase {
 
     public func fetchMessage(id: String) throws -> MessageRecord? {
         try conn.queryOne("SELECT * FROM messages WHERE id = ?;", arguments: [.init(id)], map: Self.mapMessageRow)
+    }
+
+    /// All messages of the thread containing `messageID`, oldest first —
+    /// the viewer's grouped-thread source (RD-01).
+    public func fetchThreadMessages(containingMessageID messageID: String) throws -> [MessageRecord] {
+        let threadID: String? = try conn.queryOne(
+            "SELECT thread_id FROM messages WHERE id = ?;",
+            arguments: [.init(messageID)]
+        ) { row in try row.string("thread_id") }
+        guard let threadID else {
+            return []
+        }
+        return try fetchMessages(threadID: threadID)
+    }
+
+    // MARK: - Thread Assignment (RD-01)
+
+    /// Threading indexes for one account, feeding `ThreadAssigner` so inbound
+    /// messages adopt threads persisted by earlier sync batches.
+    /// Message-ID keys are angle-bracket-stripped; subject keys are lowercased
+    /// normalized subjects (the `threads.normalized_subject` column keeps case).
+    public func fetchThreadingIndexes(accountID: String) throws -> ThreadAssigner.PriorIndexes {
+        let messageLinks = try conn.query(
+            """
+            SELECT internet_message_id, thread_id FROM messages
+            WHERE account_id = ? AND internet_message_id IS NOT NULL AND internet_message_id != '';
+            """,
+            arguments: [.init(accountID)]
+        ) { row in
+            (internetMessageID: try row.string("internet_message_id"), threadID: try row.string("thread_id"))
+        }
+        var threadByMessageID: [String: String] = [:]
+        for link in messageLinks {
+            threadByMessageID["\(accountID)|\(link.internetMessageID)"] = link.threadID
+        }
+
+        let subjectLinks = try conn.query(
+            "SELECT id, normalized_subject FROM threads WHERE account_id = ?;",
+            arguments: [.init(accountID)]
+        ) { row in
+            (threadID: try row.string("id"), normalizedSubject: try row.string("normalized_subject"))
+        }
+        var threadByNormalizedSubject: [String: String] = [:]
+        for link in subjectLinks {
+            threadByNormalizedSubject["\(accountID)|\(link.normalizedSubject.lowercased())"] = link.threadID
+        }
+
+        return ThreadAssigner.PriorIndexes(
+            threadByMessageID: threadByMessageID,
+            threadByNormalizedSubject: threadByNormalizedSubject
+        )
+    }
+
+    /// Moves every message of one thread onto another thread and refreshes the
+    /// aggregates of both, so a late-arriving parent can absorb its reply.
+    public func reassignThread(from fromThreadID: String, to toThreadID: String) throws {
+        guard fromThreadID != toThreadID else { return }
+        let movedCount = try conn.queryOne(
+            "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?;",
+            arguments: [.init(fromThreadID)]
+        ) { try $0.int("n") } ?? 0
+        guard movedCount > 0 else { return }
+        try conn.run("UPDATE messages SET thread_id = ? WHERE thread_id = ?;", arguments: [.init(toThreadID), .init(fromThreadID)])
+        try conn.run("DELETE FROM threads WHERE id = ?;", arguments: [.init(fromThreadID)])
+        try recalculateThread(toThreadID)
+    }
+
+    /// Repairs chain inversions where a reply was persisted before its parent
+    /// (RD-01): moves the orphan reply's thread onto the parent's thread.
+    /// Bounded loop — each pass merges at least one thread.
+    public func reconcileThreadChains(accountID: String) throws {
+        for _ in 0..<50 {
+            let pair = try conn.queryOne(
+                """
+                SELECT child.thread_id AS child_thread, parent.thread_id AS parent_thread
+                FROM messages child
+                JOIN messages parent ON parent.account_id = child.account_id
+                    AND parent.internet_message_id = child.in_reply_to
+                WHERE child.account_id = ? AND child.in_reply_to IS NOT NULL
+                  AND child.thread_id != parent.thread_id
+                LIMIT 1;
+                """,
+                arguments: [.init(accountID)]
+            ) { (childThread: try $0.string("child_thread"), parentThread: try $0.string("parent_thread")) }
+            guard let pair else { break }
+            try reassignThread(from: pair.childThread, to: pair.parentThread)
+        }
     }
 
     public func fetchAttachments(messageID: String) throws -> [AttachmentRecord] {

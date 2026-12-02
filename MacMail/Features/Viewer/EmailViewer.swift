@@ -1,4 +1,3 @@
-import FoundationModels
 import MailCore
 import SwiftUI
 
@@ -34,11 +33,22 @@ struct EmailViewer: View {
     let onClose: () -> Void
 
     @Environment(EmailViewerPreferencesStore.self) private var prefs
+    @Environment(AssistantProvider.self) private var assistantProvider
+    @Environment(FollowUpCoordinator.self) private var followUps
 
     @State private var summaryVisible = true
     @State private var generatedSummary: String?
     @State private var summarizing = false
     @State private var summaryError: String?
+
+    // On-device assistant panel state (AI-*, RD-09).
+    @State private var assistantPanel: AssistantPanelMode?
+    @State private var assistantBusy = false
+    @State private var assistantError: String?
+    @State private var triageSuggestion: TriageSuggestion?
+    @State private var actionSuggestions: [ThreadActionSuggestion] = []
+    @State private var translatedText: String?
+    @State private var translationLanguage = "English"
 
     @State private var showSenderDetails = false
     @State private var showVerification = false
@@ -116,6 +126,10 @@ struct EmailViewer: View {
                 Divider().opacity(0.45)
                 intelligenceSubBar
                 Divider().opacity(0.35)
+                if assistantPanel != nil {
+                    assistantPanelView
+                    Divider().opacity(0.35)
+                }
                 Group {
                     switch resolution.mode {
                     case .thread:
@@ -474,6 +488,45 @@ struct EmailViewer: View {
 
             Divider()
 
+            Text("On-Device Assistant")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            if assistantProvider.assistant.isAvailable {
+                Button {
+                    showMorePopover = false
+                    Task { await suggestActions() }
+                } label: {
+                    Label("Suggest Follow-up Actions", systemImage: "wand.and.stars")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showMorePopover = false
+                    Task { await suggestTriage() }
+                } label: {
+                    Label("Suggest Category", systemImage: "tray.and.arrow.down")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showMorePopover = false
+                    assistantPanel = .translate
+                } label: {
+                    Label("Translate Message…", systemImage: "globe")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Label(assistantProvider.assistant.unavailableReason ?? "Apple Intelligence is unavailable.", systemImage: "sparkles.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
             ViewerConfigPopover(thread: thread)
                 .padding(-16)
         }
@@ -506,21 +559,262 @@ struct EmailViewer: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
-    private func generateSummary() async {
-        guard SystemLanguageModel.default.availability == .available else {
-            summaryError = "On-device Apple Intelligence is unavailable on this Mac."
+    // MARK: - On-Device Assistant Panel (AI-*, RD-09)
+
+    private var assistantContext: AssistantThreadContext {
+        AssistantThreadContext(
+            subject: thread.subject,
+            participants: thread.messages.map { $0.sender.address },
+            messageTexts: thread.messages.map(\.readablePlainText)
+        )
+    }
+
+    @ViewBuilder
+    private var assistantPanelView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+                Text(assistantPanel?.title ?? "")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button {
+                    assistantPanel = nil
+                    assistantError = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss assistant panel")
+            }
+
+            if assistantBusy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Thinking on-device…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let assistantError {
+                Text(assistantError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else {
+                switch assistantPanel {
+                case .actions:
+                    assistantActionsContent
+                case .triage:
+                    assistantTriageContent
+                case .translate:
+                    assistantTranslateContent
+                case nil:
+                    EmptyView()
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.quaternary.opacity(0.35))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var assistantActionsContent: some View {
+        if actionSuggestions.isEmpty {
+            Text("No follow-up actions suggested for this conversation.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    ForEach(actionSuggestions) { suggestion in
+                        Button {
+                            perform(suggestion)
+                        } label: {
+                            Label(suggestion.kind.buttonTitle, systemImage: suggestion.kind.symbol)
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.glass)
+                        .help(suggestion.rationale)
+                        .accessibilityLabel("\(suggestion.kind.buttonTitle): \(suggestion.rationale)")
+                    }
+                }
+            }
+            ForEach(actionSuggestions) { suggestion in
+                Text("\(suggestion.kind.buttonTitle): \(suggestion.rationale)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var assistantTriageContent: some View {
+        if let triageSuggestion {
+            HStack(spacing: 8) {
+                Label("\(triageSuggestion.category) — \(triageSuggestion.rationale)", systemImage: "tray.full")
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Apply") {
+                    Task {
+                        await LocalMailStore.shared.setCategory(triageSuggestion.category, forThread: thread.id)
+                        assistantPanel = nil
+                    }
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.small)
+                .accessibilityLabel("Apply suggested category \(triageSuggestion.category)")
+            }
+        } else {
+            Text("Ask for a category suggestion from the More menu first.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var assistantTranslateContent: some View {
+        HStack(spacing: 8) {
+            TextField("Language", text: $translationLanguage)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 120)
+            Button("Translate") {
+                Task { await translateMessage() }
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+            .disabled(translationLanguage.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        if let translatedText {
+            Text(translatedText)
+                .font(.callout)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func perform(_ suggestion: ThreadActionSuggestion) {
+        switch suggestion.kind {
+        case .reply:
+            assistantPanel = nil
+            onExpandReply()
+        case .archive:
+            assistantPanel = nil
+            onArchive()
+        case .flag:
+            onToggleFlag()
+        case .snooze:
+            showSnooze = true
+        case .unsubscribe:
+            showUnsubscribe = true
+        case .draftCommitment:
+            assistantPanel = nil
+            Task {
+                await followUps.trackCommitment(
+                    description: suggestion.rationale,
+                    threadID: thread.id,
+                    // Thread ids are "<accountID>:<uid>" across the app.
+                    messageID: latestIncoming?.id ?? thread.id,
+                    accountID: thread.id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? "",
+                    owner: latestIncoming?.sender.address ?? ""
+                )
+            }
+        }
+    }
+
+    private func suggestActions() async {
+        assistantPanel = .actions
+        assistantBusy = true
+        assistantError = nil
+        defer { assistantBusy = false }
+        do {
+            actionSuggestions = try await assistantProvider.assistant.suggestThreadActions(thread: assistantContext)
+        } catch {
+            assistantError = error.localizedDescription
+            actionSuggestions = []
+        }
+    }
+
+    private func suggestTriage() async {
+        assistantPanel = .triage
+        assistantBusy = true
+        assistantError = nil
+        defer { assistantBusy = false }
+        do {
+            triageSuggestion = try await assistantProvider.assistant.suggestTriage(thread: assistantContext)
+        } catch {
+            assistantError = error.localizedDescription
+            triageSuggestion = nil
+        }
+    }
+
+    private func translateMessage() async {
+        guard let text = latestIncoming?.readablePlainText, !text.isEmpty else {
+            assistantError = "This message has no readable text to translate."
             return
         }
+        assistantBusy = true
+        assistantError = nil
+        defer { assistantBusy = false }
+        do {
+            translatedText = try await assistantProvider.assistant.translate(String(text.prefix(4000)), to: translationLanguage)
+        } catch {
+            assistantError = error.localizedDescription
+            translatedText = nil
+        }
+    }
+
+    private func generateSummary() async {
         summarizing = true
         summaryError = nil
         defer { summarizing = false }
-        let bodyText = thread.messages.map { "\($0.sender.displayName): \($0.readablePlainText)" }.joined(separator: "\n\n")
         do {
-            let session = LanguageModelSession(instructions: "Summarize this email conversation in 2 concise sentences highlighting key requests, dates, or decisions.")
-            let result = try await session.respond(to: String(bodyText.prefix(4000)))
-            generatedSummary = result.content
+            generatedSummary = try await assistantProvider.assistant.summarize(thread: assistantContext)
         } catch {
             summaryError = error.localizedDescription
+        }
+    }
+}
+
+private enum AssistantPanelMode {
+    case actions, triage, translate
+
+    var title: String {
+        switch self {
+        case .actions: "Suggested follow-up actions"
+        case .triage: "Suggested category"
+        case .translate: "Translate"
+        }
+    }
+}
+
+extension ThreadActionSuggestion.Kind {
+    var buttonTitle: String {
+        switch self {
+        case .reply: "Reply"
+        case .archive: "Archive"
+        case .flag: "Flag"
+        case .snooze: "Snooze"
+        case .unsubscribe: "Unsubscribe"
+        case .draftCommitment: "Track Commitment"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .reply: "arrowshape.turn.up.left"
+        case .archive: "archivebox"
+        case .flag: "flag"
+        case .snooze: "clock"
+        case .unsubscribe: "xmark.circle"
+        case .draftCommitment: "calendar.badge.plus"
         }
     }
 }

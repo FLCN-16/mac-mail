@@ -39,6 +39,44 @@
         F10000000000000000000002 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Compose/MailExport.swift"; sourceTree = "<group>"; };
         F20000000000000000000002 = { isa = PBXBuildFile; fileRef = F10000000000000000000002; };
 		F10000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Compose/ComposeView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000015 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Outbox/OutboxDispatcher.swift"; sourceTree = "<group>"; };
+        F10000000000000000000016 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Outbox/OutboxView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000017 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Scheduling/SnoozeReminderReconciler.swift"; sourceTree = "<group>"; };
+        F10000000000000000000018 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Settings/SettingsScreen.swift"; sourceTree = "<group>"; };
+        F10000000000000000000019 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Settings/AppSettingsStore.swift"; sourceTree = "<group>"; };
+        F10000000000000000000020 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Settings/IdentityStore.swift"; sourceTree = "<group>"; };
+        F10000000000000000000021 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Search/SearchResultsView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000022 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Folders/FolderManagementView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000023 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Inbox/ScreeningView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000030 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Rules/RulesStore.swift"; sourceTree = "<group>"; };
+        F10000000000000000000031 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Rules/RulesSettingsView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000032 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Scheduling/FollowUpCoordinator.swift"; sourceTree = "<group>"; };
+        F10000000000000000000033 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Agents/AgentGovernanceStore.swift"; sourceTree = "<group>"; };
+        F10000000000000000000034 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Agents/AgentGovernanceView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000035 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/AI/FoundationModelsAssistant.swift"; sourceTree = "<group>"; };
+        F10000000000000000000036 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/System/NativeSurfaces.swift"; sourceTree = "<group>"; };
+        F10000000000000000000037 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Shared/FeatureStateView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000038 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Settings/PrivacyDashboardView.swift"; sourceTree = "<group>"; };
+        F10000000000000000000039 = { isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = "MacMail/Resources/Localizable.xcstrings"; sourceTree = "<group>"; };
+        F20000000000000000000015 = { isa = PBXBuildFile; fileRef = F10000000000000000000015; };
+        F20000000000000000000016 = { isa = PBXBuildFile; fileRef = F10000000000000000000016; };
+        F20000000000000000000017 = { isa = PBXBuildFile; fileRef = F10000000000000000000017; };
+        F20000000000000000000018 = { isa = PBXBuildFile; fileRef = F10000000000000000000018; };
+        F20000000000000000000019 = { isa = PBXBuildFile; fileRef = F10000000000000000000019; };
+        F20000000000000000000020 = { isa = PBXBuildFile; fileRef = F10000000000000000000020; };
+        F20000000000000000000021 = { isa = PBXBuildFile; fileRef = F10000000000000000000021; };
+        F20000000000000000000022 = { isa = PBXBuildFile; fileRef = F10000000000000000000022; };
+        F20000000000000000000023 = { isa = PBXBuildFile; fileRef = F10000000000000000000023; };
+        F20000000000000000000030 = { isa = PBXBuildFile; fileRef = F10000000000000000000030; };
+        F20000000000000000000031 = { isa = PBXBuildFile; fileRef = F10000000000000000000031; };
+        F20000000000000000000032 = { isa = PBXBuildFile; fileRef = F10000000000000000000032; };
+        F20000000000000000000033 = { isa = PBXBuildFile; fileRef = F10000000000000000000033; };
+        F20000000000000000000034 = { isa = PBXBuildFile; fileRef = F10000000000000000000034; };
+        F20000000000000000000035 = { isa = PBXBuildFile; fileRef = F10000000000000000000035; };
+        F20000000000000000000036 = { isa = PBXBuildFile; fileRef = F10000000000000000000036; };
+        F20000000000000000000037 = { isa = PBXBuildFile; fileRef = F10000000000000000000037; };
+        F20000000000000000000038 = { isa = PBXBuildFile; fileRef = F10000000000000000000038; };
+        F20000000000000000000039 = { isa = PBXBuildFile; fileRef = F10000000000000000000039; };
 		F20000000000000000000001 = { isa = PBXBuildFile; fileRef = F10000000000000000000001; };
 		F10000000000000000000000 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacMail/Features/Compose/ComposeStore.swift"; sourceTree = "<group>"; };
 		F20000000000000000000000 = { isa = PBXBuildFile; fileRef = F10000000000000000000000; };
@@ -66,9 +104,15 @@
 			path = "MailWidgets/Info.plist";
 			sourceTree = "<group>";
 		};
+		W10000000000000000000001 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "text.plist.xml";
+			path = "MailWidgets/MailWidgets.entitlements";
+			sourceTree = "<group>";
+		};
 		81C48E38A3CA7E4D2C2D3018 = {
 			isa = "PBXGroup";
-			children = ( "380E02E87CD44624EDD9DC3B", "1C2B61E225A7F5F36309E8AC", );
+			children = ( "380E02E87CD44624EDD9DC3B", "1C2B61E225A7F5F36309E8AC", "W10000000000000000000001", );
 			name = "MailWidgets sources";
 			sourceTree = "<group>";
 		};
@@ -107,6 +151,7 @@
 				ENABLE_APP_SANDBOX = "YES";
 				LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks", );
 				INFOPLIST_FILE = "MailWidgets/Info.plist";
+				CODE_SIGN_ENTITLEMENTS = "MailWidgets/MailWidgets.entitlements";
 				APPLICATION_EXTENSION_API_ONLY = "YES";
 				SKIP_INSTALL = "YES";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -123,6 +168,7 @@
 				ENABLE_APP_SANDBOX = "YES";
 				LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks", );
 				INFOPLIST_FILE = "MailWidgets/Info.plist";
+				CODE_SIGN_ENTITLEMENTS = "MailWidgets/MailWidgets.entitlements";
 				APPLICATION_EXTENSION_API_ONLY = "YES";
 				SKIP_INSTALL = "YES";
 			};
@@ -166,7 +212,7 @@
 		};
 		8D5029F2B68045206C0F1C54 = {
 			isa = "PBXGroup";
-			children = ( "F10000000000000000000006", "F10000000000000000000005", "F10000000000000000000004", "F10000000000000000000003", "F10000000000000000000000", "D102E7DF9FA2C20B84A801A3", "1B13AC7FC2538CF198445D77", "F10000000000000000000002", "F10000000000000000000001", "F10000000000000000000007", "F10000000000000000000008", "F10000000000000000000009", "F10000000000000000000010", "F10000000000000000000011", "F10000000000000000000012", "F10000000000000000000013", "F10000000000000000000014", );
+			children = ( "F10000000000000000000006", "F10000000000000000000005", "F10000000000000000000004", "F10000000000000000000003", "F10000000000000000000000", "D102E7DF9FA2C20B84A801A3", "1B13AC7FC2538CF198445D77", "F10000000000000000000002", "F10000000000000000000001", "F10000000000000000000007", "F10000000000000000000008", "F10000000000000000000009", "F10000000000000000000010", "F10000000000000000000011", "F10000000000000000000012", "F10000000000000000000013", "F10000000000000000000014", "F10000000000000000000015", "F10000000000000000000016", "F10000000000000000000017", "F10000000000000000000018", "F10000000000000000000019", "F10000000000000000000020", "F10000000000000000000021", "F10000000000000000000022", "F10000000000000000000023", "F10000000000000000000030", "F10000000000000000000031", "F10000000000000000000032", "F10000000000000000000033", "F10000000000000000000034", "F10000000000000000000035", "F10000000000000000000036", "F10000000000000000000037", "F10000000000000000000038", "F10000000000000000000039", );
 			name = "MacMail sources";
 			sourceTree = "<group>";
 		};
@@ -185,7 +231,13 @@
 		};
 		F092DED67D7F817ADA8E0F0B = {
 			isa = "PBXSourcesBuildPhase";
-			files = ( "889A7E4F7523BCCB7BAB4BC4", "F20000000000000000000006", "F20000000000000000000005", "F20000000000000000000004", "F20000000000000000000003", "F20000000000000000000000", "F20000000000000000000001", "3B257EA7F2144E840B7EC799", "F20000000000000000000002", "F20000000000000000000007", "F20000000000000000000008", "F20000000000000000000009", "F20000000000000000000010", "F20000000000000000000011", "F20000000000000000000012", "F20000000000000000000013", "F20000000000000000000014", );
+			files = ( "889A7E4F7523BCCB7BAB4BC4", "F20000000000000000000006", "F20000000000000000000005", "F20000000000000000000004", "F20000000000000000000003", "F20000000000000000000000", "F20000000000000000000001", "3B257EA7F2144E840B7EC799", "F20000000000000000000002", "F20000000000000000000007", "F20000000000000000000008", "F20000000000000000000009", "F20000000000000000000010", "F20000000000000000000011", "F20000000000000000000012", "F20000000000000000000013", "F20000000000000000000014", "F20000000000000000000015", "F20000000000000000000016", "F20000000000000000000017", "F20000000000000000000018", "F20000000000000000000019", "F20000000000000000000020", "F20000000000000000000021", "F20000000000000000000022", "F20000000000000000000023", "F20000000000000000000030", "F20000000000000000000031", "F20000000000000000000032", "F20000000000000000000033", "F20000000000000000000034", "F20000000000000000000035", "F20000000000000000000036", "F20000000000000000000037", "F20000000000000000000038", );
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E10000000000000000000001 = {
+			isa = "PBXResourcesBuildPhase";
+			files = ( "F20000000000000000000039", );
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -268,7 +320,7 @@
 			name = "MacMail";
 			productName = "MacMail";
 			buildConfigurationList = "3A92C4080F8154EB6127A9F9";
-			buildPhases = ( "F092DED67D7F817ADA8E0F0B", "49A536B46A3DF7C1CD89531F", "CFFF27C96089B93150F3553B", );
+			buildPhases = ( "F092DED67D7F817ADA8E0F0B", "49A536B46A3DF7C1CD89531F", "CFFF27C96089B93150F3553B", "E10000000000000000000001", );
 			buildRules = ( );
 			dependencies = ( "D664FA3E68BCA2FC976C691D", );
 			packageProductDependencies = ( "5BB70A0544588A6D71845907", "A40000000000000000000002", "B10000000000000000000002", );
@@ -328,7 +380,7 @@
 			buildConfigurationList = "862894B703A6DEDF96A9DD6C";
 			compatibilityVersion = "Xcode 15.0";
 			developmentRegion = "en";
-			knownRegions = ( "en", "Base", );
+			knownRegions = ( "en", "Base", "de", );
 			mainGroup = "4CA0A75C2B7FA7DA4364D03B";
 			productRefGroup = "FE0A091FDBFB3E9C31B7A1BD";
 			packageReferences = ( "582681C2EAE02B3F3D399C0C", "B10000000000000000000001", "A40000000000000000000001", );

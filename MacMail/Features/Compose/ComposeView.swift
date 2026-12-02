@@ -1,4 +1,5 @@
-import FoundationModels
+import MailCore
+import MailStorage
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -22,6 +23,8 @@ struct ComposeView: View {
 private struct ComposeEditor: View {
     @Bindable var store: ComposeStore
     @Environment(LinkedAccounts.self) private var linked
+    @Environment(IdentityStore.self) private var identities
+    @Environment(AssistantProvider.self) private var assistantProvider
     @State var draft: MailDraft
     let close: () -> Void
     private enum Field: Hashable { case to, cc, bcc, body }
@@ -93,8 +96,8 @@ private struct ComposeEditor: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     fieldLabel("From")
-                    SenderPicker(options: SenderOption.samples.filter { $0.id == draft.account } + linked.accounts.map(SenderOption.init(account:)),
-                                 selection: $draft.account)
+                    SenderPicker(options: fromOptions,
+                                 selection: fromSelection)
                     Spacer()
                     Button(showCopies ? "Hide Cc/Bcc" : "Cc/Bcc") { showCopies.toggle() }
                         .buttonStyle(.borderless)
@@ -172,6 +175,33 @@ private struct ComposeEditor: View {
         }
     }
 
+    /// From options: every linked account plus the current draft account's
+    /// alias identities (ACC-04).
+    private var fromOptions: [SenderOption] {
+        var options = linked.accounts.map(SenderOption.init(account:))
+        if let account = linked.accounts.first(where: { $0.id == draft.account }),
+           let aliases = identities.identitiesByAccount[account.id] {
+            options += aliases.map { SenderOption(identity: $0, account: account) }
+        }
+        return options
+    }
+
+    /// Selection by option id: an alias is picked when its address matches
+    /// the draft's explicit From; picking an option writes the owning
+    /// account into draft.account and the address into draft.from, so the
+    /// send path keeps resolving an account (ACC-04).
+    private var fromSelection: Binding<String> {
+        Binding(
+            get: {
+                fromOptions.first { $0.isAlias && $0.address.caseInsensitiveCompare(draft.from) == .orderedSame }?.id ?? draft.account
+            },
+            set: { newID in
+                guard let option = fromOptions.first(where: { $0.id == newID }) else { return }
+                draft.account = option.accountID
+                draft.from = option.address
+            })
+    }
+
     private func fieldLabel(_ label: String) -> some View {
         Text(label).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
     }
@@ -179,10 +209,57 @@ private struct ComposeEditor: View {
     private func addressField(_ label: String, _ text: Binding<String>, _ field: Field) -> some View {
         HStack {
             fieldLabel(label)
-            TextField("Add recipients", text: text).textFieldStyle(.plain)
-                .focused($focusedField, equals: field)
-                .accessibilityLabel(label).help("Separate addresses with commas or semicolons")
+            VStack(alignment: .leading, spacing: 2) {
+                TextField("Add recipients", text: text).textFieldStyle(.plain)
+                    .focused($focusedField, equals: field)
+                    .accessibilityLabel(label).help("Separate addresses with commas or semicolons")
+                    .onChange(of: lastRecipientFragment(in: text.wrappedValue)) { _, fragment in
+                        store.updateSuggestions(for: fragment, accountID: draft.account)
+                    }
+                if !store.addressSuggestions.isEmpty && focusedField == field {
+                    suggestionList(text)
+                }
+            }
         }
+    }
+
+    /// Only the address being typed suggests — completed ones are already valid.
+    private func lastRecipientFragment(in text: String) -> String {
+        text.split(whereSeparator: { $0 == "," || $0 == ";" }).last.map(String.init) ?? text
+    }
+
+    private func suggestionList(_ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(store.addressSuggestions) { suggestion in
+                Button {
+                    text.wrappedValue = completeRecipient(in: text.wrappedValue, with: suggestion)
+                    store.clearSuggestions()
+                } label: {
+                    HStack {
+                        Text(suggestion.displayName?.isEmpty == false ? suggestion.displayName! : suggestion.normalizedAddress)
+                            .font(.callout)
+                        Spacer()
+                        Text(suggestion.normalizedAddress)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, 3)
+                .accessibilityLabel("Use " + suggestion.normalizedAddress)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func completeRecipient(in text: String, with suggestion: AddressRecord) -> String {
+        let separator = text.contains(",") ? ", " : ""
+        let trimmed = text.contains(",")
+            ? text.split(separator: ",").dropLast().map(String.init).joined(separator: ",") + separator
+            : ""
+        let display = suggestion.displayName?.isEmpty == false ? "\(suggestion.displayName!) <\(suggestion.normalizedAddress)>" : suggestion.normalizedAddress
+        return trimmed + display
     }
 
     private var attachmentList: some View {
@@ -311,33 +388,31 @@ private struct ComposeEditor: View {
     }
 
     private func queue(_ date: Date) {
-        guard linked.accounts.contains(where: { $0.id == draft.account }), date <= .now else {
+        guard linked.accounts.contains(where: { $0.id == draft.account }) else {
             draft.queuedFor = date
             if save() { close() } else { draft.queuedFor = nil }
             return
         }
-        sending = true
-        issue = nil
+        // All sends go through the durable outbox (CMP-09/10): an immediate
+        // send becomes an undo-window job (SCH-01), a future date becomes a
+        // scheduled job (SCH-02). The dispatcher promotes and delivers them.
+        if date > .now { draft.queuedFor = date }
+        if !save() { return }
         Task {
-            defer { sending = false }
-            do {
-                try await linked.send(draft, store: store)
-                try store.discard(draft.id)
-                close()
-            } catch { issue = error.localizedDescription }
+            await linked.enqueueSend(draft)
+            close()
         }
     }
 
     private func rewrite(_ instruction: String) async {
-        guard SystemLanguageModel.default.availability == .available else {
-            issue = "The on-device Apple Intelligence model is unavailable on this Mac."; return
+        guard assistantProvider.assistant.isAvailable else {
+            issue = assistantProvider.assistant.unavailableReason ?? "The on-device model is unavailable."; return
         }
         aiWorking = true
         defer { aiWorking = false }
         originalText = String(draft.body.characters)
         do {
-            let session = LanguageModelSession(instructions: "Edit email text according to the requested operation. Return only the resulting email body.")
-            suggestion = try await session.respond(to: instruction + "\n\n" + originalText).content
+            suggestion = try await assistantProvider.assistant.rewrite(originalText, instruction: instruction)
         } catch { issue = error.localizedDescription }
     }
 }

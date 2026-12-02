@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 public enum TrackerCategory: String, Codable, Equatable, Sendable {
     case oneByOnePixel
@@ -169,7 +171,7 @@ public enum HTMLSanitizer {
         var order: [String] = []
     }
 
-    private static let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
+    private static let cacheLock = MailLock(initialState: CacheState())
     private static let maxCacheEntries = 64
 
     private enum Regex {

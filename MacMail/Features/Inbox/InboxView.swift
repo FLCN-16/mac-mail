@@ -27,6 +27,7 @@ struct InboxView: View {
     }
 
     @Environment(ComposeStore.self) private var composeStore
+    @Environment(OutboxDispatcher.self) private var dispatcher
     @Environment(\.openWindow) private var openWindow
 
     @SceneStorage("linkedMailboxFolder") private var folder = "All inboxes"
@@ -34,6 +35,8 @@ struct InboxView: View {
     @State private var sending: Set<String> = []
     @State private var drafts: [String: String] = [:]
     @State private var showSidebar = true
+    @State private var showingFolders = false
+    @State private var showingScreening = false
 
     var body: some View {
         GeometryReader { geo in
@@ -80,6 +83,16 @@ struct InboxView: View {
         .sheet(isPresented: $linking) {
             LinkMailAccountView(linked: linked) { selectedAccountID = $0.id }
         }
+        .sheet(isPresented: $showingFolders) {
+            FolderManagementView()
+                .environment(linked)
+                .environment(linked.localStore)
+        }
+        .sheet(isPresented: $showingScreening) {
+            ScreeningView()
+                .environment(linked)
+                .environment(linked.localStore)
+        }
         .alert("Composer unavailable", isPresented: Binding(get: { composeStore.error != nil }, set: { if !$0 { composeStore.error = nil } })) {
             Button("OK") { composeStore.error = nil }
         } message: { Text(composeStore.error ?? "") }
@@ -104,6 +117,7 @@ struct InboxView: View {
                     folderButton("All inboxes", "tray.full")
                     folderButton("Flagged", "flag")
                     folderButton("To Reply", "arrowshape.turn.up.left")
+                    folderButton("Waiting on Them", "hourglass")
                     folderButton("Subscriptions", "newspaper")
                     folderButton("Archive", "archivebox")
                     folderButton("Sent", "paperplane")
@@ -165,9 +179,33 @@ struct InboxView: View {
                             }.buttonStyle(.plain).help(account.address)
                         }
                     }
+                    sectionTitle("Tools")
+                    Button { openWindow(id: "settings") } label: {
+                        Label("Settings", systemImage: "gearshape")
+                            .padding(9).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Settings (⌘,")
+                    Button { showingScreening = true } label: {
+                        Label("Screening", systemImage: "shield.lefthalf.filled.badge.person")
+                            .padding(9).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Review first-time senders")
+                    Button { showingFolders = true } label: {
+                        Label("Folders & Import", systemImage: "folder.badge.gearshape")
+                            .padding(9).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Manage folders and import mail")
+
                     sectionTitle("On My Mac")
                     draftGroup("Drafts", symbol: "doc", queued: false)
-                    draftGroup("Local outbox", symbol: "tray.and.arrow.up", queued: true)
+                    Button {
+                        openWindow(id: "outbox")
+                    } label: {
+                        HStack {
+                            Label("Local outbox", systemImage: "tray.and.arrow.up")
+                            Spacer()
+                            if dispatcher.jobs.contains(where: { $0.status == .failed }) {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.red).font(.caption)
+                            }
+                        }.padding(12).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }.padding(.horizontal, 8).padding(.bottom, 12)
             }
             Divider()

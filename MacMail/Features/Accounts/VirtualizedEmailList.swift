@@ -186,6 +186,47 @@ struct EmailListRowItem: Identifiable, Equatable {
     let isFlagged: Bool
     let isToReply: Bool
     let presentation: InboxRowPresentation
+    /// Non-nil renders this row as a group-by-date header (INB-09).
+    let groupHeader: String?
+
+    init(
+        id: String, accountID: String, accountLabel: String?, accountTint: RowTint,
+        subject: String, tags: [TagRecord], currentCategory: String,
+        isUnread: Bool, isFlagged: Bool, isToReply: Bool,
+        presentation: InboxRowPresentation, groupHeader: String? = nil
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.accountLabel = accountLabel
+        self.accountTint = accountTint
+        self.subject = subject
+        self.tags = tags
+        self.currentCategory = currentCategory
+        self.isUnread = isUnread
+        self.isFlagged = isFlagged
+        self.isToReply = isToReply
+        self.presentation = presentation
+        self.groupHeader = groupHeader
+    }
+
+    /// A date-section header row (no message content).
+    static func groupHeader(_ title: String, index: Int) -> EmailListRowItem {
+        EmailListRowItem(
+            id: "group-\(title)-\(index)", accountID: "", accountLabel: nil, accountTint: .accent,
+            subject: "", tags: [], currentCategory: "", isUnread: false, isFlagged: false,
+            isToReply: false,
+            presentation: InboxRowPresentation(
+                contentFingerprint: 0, senderDisplayName: "", senderAddress: "", senderInitials: "",
+                avatarSource: nil, isVerifiedSender: false, hasAuthenticationFailure: false,
+                hasUnsubscribeOption: false, trackerCount: 0, hasPrivacyFindings: false,
+                cleanSnippet: "", formattedDate: "", attachmentCount: 0, firstAttachmentName: nil,
+                isFullAnalysis: false
+            ),
+            groupHeader: title
+        )
+    }
+
+    var isGroupHeader: Bool { groupHeader != nil }
 
     var hasMetadataPills: Bool {
         accountLabel != nil
@@ -205,6 +246,21 @@ struct EmailListActions {
     let onSetCategory: (String, String) -> Void
     let onArchive: (String) -> Void
     let onTrash: (String) -> Void
+    /// Pin/unpin from the context menu (INB-09).
+    var onTogglePin: ((String) -> Void)? = nil
+    /// Waiting on Them from the context menu (INB-05).
+    var onToggleWaiting: ((String) -> Void)? = nil
+    var isPinned: ((String) -> Bool)? = nil
+    var isWaiting: ((String) -> Bool)? = nil
+    /// Bulk apply over a multi-selection (INB-10); reports per-item failures.
+    var onBulkApply: (([String], BulkAction) -> Void)? = nil
+    /// Adds/removes a row from the bulk selection (context menu “Select”).
+    var onToggleBulkSelect: ((String) -> Void)? = nil
+    var isBulkSelected: ((String) -> Bool)? = nil
+}
+
+enum BulkAction {
+    case markRead, flag, archive, trash, mute
 }
 
 // MARK: - Virtualized NSTableView Wrapper
@@ -215,6 +271,9 @@ struct VirtualizedEmailList: NSViewRepresentable {
     let availableTags: [TagRecord]
     let allowHeaderAvatars: Bool
     let actions: EmailListActions
+    /// Rows highlighted as part of a bulk selection (INB-10); nil disables
+    /// multi-select highlighting.
+    var multiSelectedIDs: Set<String>? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(actions: actions, availableTags: availableTags, allowHeaderAvatars: allowHeaderAvatars)
@@ -269,6 +328,7 @@ struct VirtualizedEmailList: NSViewRepresentable {
         context.coordinator.actions = actions
         context.coordinator.availableTags = availableTags
         context.coordinator.allowHeaderAvatars = allowHeaderAvatars
+        context.coordinator.multiSelectedIDs = multiSelectedIDs
         context.coordinator.apply(items: items, selectedID: selectedID)
     }
 
@@ -283,6 +343,7 @@ struct VirtualizedEmailList: NSViewRepresentable {
         var actions: EmailListActions
         var availableTags: [TagRecord]
         var allowHeaderAvatars: Bool
+        var multiSelectedIDs: Set<String>? = nil
 
         private var items: [EmailListRowItem] = []
         private var currentSelectedID: String?
@@ -448,6 +509,8 @@ struct VirtualizedEmailList: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
             guard row >= 0 && row < items.count else { return 90 }
             let item = items[row]
+            // Group-by-date headers are a single compact label row (INB-09).
+            if item.isGroupHeader { return 28 }
             let width = max(220, tableView.bounds.width > 0 ? tableView.bounds.width : (measuredWidth > 0 ? measuredWidth : 302))
             if abs(width - measuredWidth) > 1.0 {
                 measuredWidth = width
@@ -488,7 +551,7 @@ struct VirtualizedEmailList: NSViewRepresentable {
             let hoveredRow = (tableView as? InteractiveEmailTableView)?.hoveredRow ?? -1
             cell.configure(
                 with: item,
-                isSelected: item.id == currentSelectedID,
+                isSelected: item.id == currentSelectedID || (multiSelectedIDs?.contains(item.id) ?? false),
                 isHovered: row == hoveredRow,
                 allowHeaderAvatars: allowHeaderAvatars,
                 actions: actions
@@ -500,13 +563,14 @@ struct VirtualizedEmailList: NSViewRepresentable {
             guard !isUpdatingSelection, let tableView else { return }
             let row = tableView.selectedRow
             let visibleRows = tableView.rows(in: tableView.visibleRect)
-            let newSelectedID = (row >= 0 && row < items.count) ? items[row].id : nil
+            let newSelectedID = (row >= 0 && row < items.count && !items[row].isGroupHeader) ? items[row].id : nil
             currentSelectedID = newSelectedID
 
             if visibleRows.length > 0 {
                 for r in visibleRows.location..<(visibleRows.location + visibleRows.length) where r < items.count {
                     if let cell = tableView.view(atColumn: 0, row: r, makeIfNecessary: false) as? EmailRowCellView {
-                        cell.setSelectedState(r == row)
+                        let id = items[r].id
+                        cell.setSelectedState(r == row || (multiSelectedIDs?.contains(id) ?? false))
                     }
                 }
             }
@@ -519,9 +583,22 @@ struct VirtualizedEmailList: NSViewRepresentable {
         // MARK: Context Menu
 
         func contextMenu(forRow row: Int) -> NSMenu? {
-            guard row >= 0 && row < items.count else { return nil }
+            guard row >= 0 && row < items.count, !items[row].isGroupHeader else { return nil }
             let item = items[row]
             let menu = NSMenu()
+
+            // Bulk selection (INB-10): when rows are multi-selected, offer
+            // bulk actions that apply to every selected message with
+            // per-item failure reporting.
+            if let multi = multiSelectedIDs, multi.count > 1, let applyBulk = actions.onBulkApply {
+                let ids = Array(multi)
+                menu.addItem(MenuActionItem(title: "Mark \(ids.count) Read") { applyBulk(ids, .markRead) })
+                menu.addItem(MenuActionItem(title: "Flag \(ids.count)") { applyBulk(ids, .flag) })
+                menu.addItem(MenuActionItem(title: "Archive \(ids.count)") { applyBulk(ids, .archive) })
+                menu.addItem(MenuActionItem(title: "Move \(ids.count) to Trash") { applyBulk(ids, .trash) })
+                menu.addItem(MenuActionItem(title: "Mute \(ids.count)") { applyBulk(ids, .mute) })
+                return menu
+            }
 
             let readItem = MenuActionItem(title: item.isUnread ? "Mark as Read" : "Mark as Unread") { [weak self] in
                 self?.actions.onToggleUnread(item.id)
@@ -537,6 +614,19 @@ struct VirtualizedEmailList: NSViewRepresentable {
                 self?.actions.onToggleToReply(item.id)
             }
             menu.addItem(replyItem)
+
+            if let onTogglePin = actions.onTogglePin {
+                let pinned = actions.isPinned?(item.id) ?? false
+                menu.addItem(MenuActionItem(title: pinned ? "Unpin" : "Pin") { onTogglePin(item.id) })
+            }
+            if let onToggleWaiting = actions.onToggleWaiting {
+                let waiting = actions.isWaiting?(item.id) ?? false
+                menu.addItem(MenuActionItem(title: waiting ? "Remove from Waiting on Them" : "Waiting on Them") { onToggleWaiting(item.id) })
+            }
+            if let onToggleBulkSelect = actions.onToggleBulkSelect {
+                let selected = actions.isBulkSelected?(item.id) ?? false
+                menu.addItem(MenuActionItem(title: selected ? "Deselect" : "Select for Bulk Actions") { onToggleBulkSelect(item.id) })
+            }
 
             let categoryMenuItem = NSMenuItem(title: "Category", action: nil, keyEquivalent: "")
             let categorySubmenu = NSMenu()
@@ -861,21 +951,25 @@ private final class EmailRowCellView: NSTableCellView {
         hoverPill.isHidden = true
         addSubview(hoverPill)
 
-        configureHoverButton(hoverFlagButton, image: Self.flagOutlineSymbol, action: #selector(handleToggleFlag))
-        configureHoverButton(hoverArchiveButton, image: Self.archiveSymbol, action: #selector(handleArchive))
-        configureHoverButton(hoverTrashButton, image: Self.trashSymbol, action: #selector(handleTrash))
+        configureHoverButton(hoverFlagButton, image: Self.flagOutlineSymbol, action: #selector(handleToggleFlag), title: "Flag")
+        configureHoverButton(hoverArchiveButton, image: Self.archiveSymbol, action: #selector(handleArchive), title: "Archive")
+        configureHoverButton(hoverTrashButton, image: Self.trashSymbol, action: #selector(handleTrash), title: "Trash")
         hoverPill.addSubview(hoverFlagButton)
         hoverPill.addSubview(hoverArchiveButton)
         hoverPill.addSubview(hoverTrashButton)
     }
 
-    private func configureHoverButton(_ button: NSButton, image: NSImage?, action: Selector) {
+    private func configureHoverButton(_ button: NSButton, image: NSImage?, action: Selector, title: String) {
         button.bezelStyle = .regularSquare
         button.isBordered = false
         button.image = image
         button.imageScaling = .scaleProportionallyDown
         button.target = self
         button.action = action
+        // UX-05: VoiceOver needs a name; the image alone is unlabeled.
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.setAccessibilityLabel(title)
     }
 
     override func prepareForReuse() {
@@ -907,6 +1001,33 @@ private final class EmailRowCellView: NSTableCellView {
         updateCardAppearance()
     }
 
+    /// Header-row mode for group-by-date sections (INB-09): hide the message
+    /// card controls and show a plain section label instead.
+    private func configureAsGroupHeader(_ title: String) {
+        avatarLoadTask?.cancel()
+        avatarLoadTask = nil
+        avatarImageView.isHidden = true
+        avatarInitials.isHidden = true
+        unreadDot.isHidden = true
+        senderLabel.stringValue = ""
+        dateLabel.isHidden = true
+        subjectLabel.stringValue = ""
+        snippetLabel.stringValue = ""
+        paperclipIcon.isHidden = true
+        verifiedBadge.isHidden = true
+        flagIcon.isHidden = true
+        replyIcon.isHidden = true
+        hoverPill.isHidden = true
+        pillsContainer.isHidden = true
+        cardBackground.layer?.backgroundColor = nil
+        cardBackground.layer?.borderWidth = 0
+
+        snippetLabel.stringValue = title
+        snippetLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        snippetLabel.textColor = .secondaryLabelColor
+        snippetLabel.isHidden = false
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateCardAppearance()
@@ -919,10 +1040,23 @@ private final class EmailRowCellView: NSTableCellView {
         self.isHovered = isHovered
         self.actions = actions
 
+        // Date-section header rows (INB-09): render the label and hide the
+        // message-card controls entirely.
+        if let headerTitle = item.groupHeader {
+            configureAsGroupHeader(headerTitle)
+            return
+        }
+
         avatarLoadTask?.cancel()
         avatarLoadTask = nil
         avatarInitials.stringValue = item.presentation.senderInitials
         unreadDot.isHidden = !item.isUnread
+        // UX-05: expose the whole row to VoiceOver as one readable element.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(item.presentation.senderAddress). \(item.subject).\(item.isUnread ? " Unread." : "")")
+        // Selection state is conveyed by the table row's own accessibility
+        // status; AppKit has no traits OptionSet to mirror SwiftUI's.
 
         let effectiveAvatarSource = item.presentation.avatarSource
             ?? LocalMailStore.shared.senderRecord(for: item.presentation.senderAddress, accountID: item.accountID)?.resolvedAvatarSource

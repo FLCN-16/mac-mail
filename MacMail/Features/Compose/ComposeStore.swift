@@ -22,6 +22,8 @@ struct MailDraft: Codable, Identifiable, Equatable {
     var body = AttributedString()
     var attachments: [MailAttachment] = []
     var queuedFor: Date?
+    /// Explicit From address (ACC-04). Empty means the account default.
+    var from = ""
 
     var title: String { subject.isEmpty ? "Untitled message" : subject }
 
@@ -46,11 +48,33 @@ struct MailDraft: Codable, Identifiable, Equatable {
 @MainActor @Observable
 final class ComposeStore {
     private(set) var messages: [MailDraft] = []
+    private(set) var addressSuggestions: [AddressRecord] = []
     var error: String?
     private let directory: URL
     private var index: URL { directory.appending(path: "messages.json") }
     private var loaded = true
     private let localStore: LocalMailStore
+
+    /// Recipient autocomplete (CMP-05): the most-messaged addresses matching
+    /// the fragment the user just typed, from the `addresses` table.
+    func updateSuggestions(for fragment: String, accountID: String?) {
+        let trimmed = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            addressSuggestions = []
+            return
+        }
+        let fragment = trimmed
+        let accountID = accountID
+        Task {
+            guard let db = localStore.database else { return }
+            let hits = (try? await db.searchAddresses(query: fragment, accountID: accountID, limit: 5)) ?? []
+            addressSuggestions = hits
+        }
+    }
+
+    func clearSuggestions() {
+        addressSuggestions = []
+    }
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "MacMail/Composer"), localStore: LocalMailStore = .shared) {
         self.directory = directory

@@ -1,0 +1,79 @@
+name: CI
+
+# Required check for `build/macmail-full-surface` (phase 0.1) and for main.
+on:
+  push:
+    branches:
+      - main
+      - build/macmail-full-surface
+  pull_request:
+    branches:
+      - main
+      - build/macmail-full-surface
+  # Manual dispatch so a PR can still be verified if GitHub fails to create
+  # the pull_request run (seen on PR #5: opened/synchronize/reopened events
+  # produced no run).
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Build & test (macOS)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Deployment target is macOS 26.0 / Swift 6 tools 6.2, so the Xcode 26
+      # line is required. Select the newest installed Xcode 26.x rather than
+      # pinning a minor version, so image updates don't break the workflow.
+      - name: Select latest Xcode 26
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      # SwiftPM artifact cache: speeds up package test runs and the app's
+      # SwiftMail resolution (pinned revision in project.pbxproj).
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('Packages/*/Package.swift', 'MacMail.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Test MailCore
+        working-directory: Packages/MailCore
+        run: swift test
+
+      - name: Test MailStorage
+        working-directory: Packages/MailStorage
+        run: swift test
+
+      # Compile validation of the app target + MailWidgets extension.
+      # Signing is disabled: CI has no distribution credentials.
+      - name: Build MacMail app
+        run: |
+          set -o pipefail
+          xcodebuild -project MacMail.xcodeproj \
+            -scheme MacMail \
+            -destination 'platform=macOS' \
+            -configuration Debug \
+            -derivedDataPath build/DerivedData \
+            build \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee xcodebuild.log | xcbeautify --renderer github-actions
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          if-no-files-found: ignore

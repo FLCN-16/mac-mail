@@ -1,4 +1,5 @@
-.DS_Store
 .build/
 DerivedData/
+build/
 xcuserdata/
+.DS_Store

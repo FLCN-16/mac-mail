@@ -1,29 +1,50 @@
-import FoundationModels
+import MailCore
+import MailStorage
 import SwiftUI
 
 struct SenderOption: Identifiable {
     let id: String
+    /// The owning linked account used for sending. For aliases this is the
+    /// account the identity belongs to, never the identity id — the send
+    /// path looks up accounts by it (ACC-04).
+    let accountID: String
     let name: String
     let address: String
     let symbol: String
     let tint: Color
 
+    /// True when this option is an alias identity rather than the account's
+    /// default address.
+    var isAlias: Bool { id != accountID }
+
     static let samples = [
-        Self(id: "Work", name: "Work", address: "work@example.com", symbol: "briefcase.fill", tint: .indigo),
-        Self(id: "Personal", name: "Personal", address: "personal@example.com", symbol: "person.fill", tint: .blue),
-        Self(id: "Studio", name: "Studio", address: "studio@example.com", symbol: "paintpalette.fill", tint: .orange)
+        Self(id: "Work", accountID: "Work", name: "Work", address: "work@example.com", symbol: "briefcase.fill", tint: .indigo),
+        Self(id: "Personal", accountID: "Personal", name: "Personal", address: "personal@example.com", symbol: "person.fill", tint: .blue),
+        Self(id: "Studio", accountID: "Studio", name: "Studio", address: "studio@example.com", symbol: "paintpalette.fill", tint: .orange)
     ]
 
     init(account: MailIdentity) {
         id = account.id
+        accountID = account.id
         address = account.address
         name = account.name == account.address ? account.address.components(separatedBy: "@")[0] : account.name
         symbol = account.provider.symbol
         tint = account.setup.map { Color(accountRGB: $0.color) } ?? account.provider.tint
     }
 
-    private init(id: String, name: String, address: String, symbol: String, tint: Color) {
+    /// An alias identity on an account (ACC-04): its own From entry.
+    init(identity: IdentityRecord, account: MailIdentity) {
+        id = identity.id
+        accountID = account.id
+        address = identity.address
+        name = identity.displayName.isEmpty ? identity.address.components(separatedBy: "@")[0] : identity.displayName
+        symbol = account.provider.symbol
+        tint = account.setup.map { Color(accountRGB: $0.color) } ?? account.provider.tint
+    }
+
+    private init(id: String, accountID: String, name: String, address: String, symbol: String, tint: Color) {
         self.id = id
+        self.accountID = accountID
         self.name = name
         self.address = address
         self.symbol = symbol
@@ -104,6 +125,8 @@ struct ReplyBar: View {
     let forward: () -> Void
     let send: () -> Void
 
+    @Environment(AssistantProvider.self) private var assistantProvider
+
     @FocusState private var focused: Bool
     @State private var quoted = false
     @State private var assist = false
@@ -163,7 +186,7 @@ struct ReplyBar: View {
     private var assistance: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Draft a reply", systemImage: "sparkles").font(.headline)
-            if SystemLanguageModel.default.availability == .available {
+            if assistantProvider.assistant.isAvailable {
                 TextField("What would you like to say?", text: $instruction, axis: .vertical)
                     .lineLimit(2...4).disabled(request != nil)
                 if let problem { Text(problem).foregroundStyle(.red).font(.callout) }
@@ -193,15 +216,12 @@ struct ReplyBar: View {
         original = text
         problem = nil
         suggestion = ""
-        let prompt = "Received email (quoted for context):\n" + String(context.prefix(3200))
-            + "\nCurrent draft:\n" + String(text.prefix(1800)) + "\nWriter’s request:\n" + instruction
+        let contextText = "Received email (quoted for context):\n" + String(context.prefix(3200))
+            + "\nCurrent draft:\n" + String(text.prefix(1800))
         request = Task {
             defer { if !Task.isCancelled { request = nil } }
             do {
-                let session = LanguageModelSession(instructions: "Draft a concise email reply following the writer’s request. Use the received email as context only. Return just the reply body.")
-                let result = try await session.respond(to: prompt)
-                try Task.checkCancellation()
-                suggestion = result.content
+                suggestion = try await assistantProvider.assistant.draftReply(to: contextText, instruction: instruction)
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }

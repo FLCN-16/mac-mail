@@ -367,6 +367,14 @@ private enum InboxQuickFilter: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+private extension Set<String> {
+    func toggledMembership(_ id: String) -> Set<String> {
+        var copy = self
+        if copy.contains(id) { copy.remove(id) } else { copy.insert(id) }
+        return copy
+    }
+}
+
 private struct UndoToast: Equatable {
     let message: String
     let revert: () -> Void
@@ -406,6 +414,13 @@ struct LinkedInboxView: View {
     @State private var showSyncPopover = false
     @State private var inboxError: String?
     @State private var undoToast: UndoToast?
+    @State private var bulkSelection: Set<String> = []
+    @State private var lastBulkOutcome: BulkApply.Outcome?
+    @State private var waitingOnThem: Set<String> = []
+    @State private var pinnedThreads: Set<String> = []
+    @Environment(AppSettingsStore.self) private var appSettings
+    @Environment(IdentityStore.self) private var identities
+    @Environment(DeepLinkRouter.self) private var deepLinkRouter
 
     private func computeVisible(from source: [InboxEnvelope]) -> [InboxEnvelope] {
         source.filter { message in
@@ -490,6 +505,9 @@ struct LinkedInboxView: View {
         .task(id: "\(folder)|\(category)|\(tagID ?? "")|\(query)|\(accounts.map(\.id).joined(separator: ","))") {
             await loadCached()
         }
+        .task(id: "identities|\(accounts.map(\.id).joined(separator: ","))") {
+            await identities.refresh(accountIDs: accounts.map(\.id))
+        }
         .task(id: analysisSignature) {
             await analyzePresentations(for: currentMessages)
         }
@@ -497,6 +515,27 @@ struct LinkedInboxView: View {
         .onChange(of: currentVisible.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) {
                 self.selection = nil
+            }
+        }
+        // SYS-03: widget/notification taps land here as a pending thread id.
+        // The id is a message id (thread roots mint the id); grouped threads
+        // resolve to the newest visible sibling so the tap still lands.
+        .onChange(of: deepLinkRouter.pendingThreadID) { _, pending in
+            guard let pending else { return }
+            if currentVisible.contains(where: { $0.id == pending }) {
+                selection = pending
+                deepLinkRouter.consumeThread()
+                return
+            }
+            Task {
+                let siblings = await linked.localStore.loadThreadEnvelopes(containingMessageID: pending)
+                let target = siblings
+                    .sorted { ($0.received ?? .distantPast) > ($1.received ?? .distantPast) }
+                    .first { sibling in currentVisible.contains(where: { $0.id == sibling.id }) }
+                if let target {
+                    selection = target.id
+                    deepLinkRouter.consumeThread()
+                }
             }
         }
     }
@@ -517,7 +556,7 @@ struct LinkedInboxView: View {
         let accountByID = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
         let multiAccount = accounts.count > 1
         let envelopeByID = Dictionary(uniqueKeysWithValues: visibleEnvelopes.map { ($0.id, $0) })
-        let rowItems: [EmailListRowItem] = visibleEnvelopes.map { message in
+        let messageRows: [EmailListRowItem] = visibleEnvelopes.map { message in
             let sourceAccount = accountByID[message.accountID] ?? accounts.first
             let presentation = presentationCache[message.id] ?? InboxRowPresentation.quick(from: message)
             return EmailListRowItem(
@@ -533,6 +572,42 @@ struct LinkedInboxView: View {
                 isToReply: linked.replyQueue.contains(message.id),
                 presentation: presentation
             )
+        }
+        // Group by date (INB-09): inserts compact section headers between
+        // Today/Yesterday/This week/… buckets when the preference is on.
+        let rowItems: [EmailListRowItem]
+        if appSettings.general.groupByDate {
+            let grouped = DateGrouper.group(
+                visibleEnvelopes.compactMap { message -> (date: Date, id: String)? in
+                    guard let received = message.received else { return nil }
+                    return (received, message.id)
+                }
+            )
+            let bucketTitle: (DateGrouper.Bucket) -> String = {
+                switch $0 {
+                case .today: "Today"
+                case .yesterday: "Yesterday"
+                case .thisWeek: "This Week"
+                case .thisMonth: "This Month"
+                case .older: "Older"
+                }
+            }
+            var withHeaders: [EmailListRowItem] = []
+            var consumed = Set<String>()
+            for (bucket, ids) in grouped {
+                withHeaders.append(.groupHeader(bucketTitle(bucket), index: withHeaders.count))
+                for id in ids {
+                    consumed.insert(id)
+                    if let row = messageRows.first(where: { $0.id == id }) {
+                        withHeaders.append(row)
+                    }
+                }
+            }
+            // Messages without a parseable date keep their place at the end.
+            withHeaders.append(contentsOf: messageRows.filter { !consumed.contains($0.id) })
+            rowItems = withHeaders
+        } else {
+            rowItems = messageRows
         }
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -636,12 +711,16 @@ struct LinkedInboxView: View {
             }
 
             // Virtualized Email Rows
-            if rowItems.isEmpty && !loading {
-                ContentUnavailableView(
-                    accounts.isEmpty ? "No active accounts" : "No messages",
-                    systemImage: "tray",
-                    description: Text(query.isEmpty ? "Nothing matches this view." : "Try clearing your search or filter.")
-                )
+            // Search results (SRC-01–04, 07) take over while a query is active.
+            if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                SearchResultsView(searchText: $query)
+            } else if rowItems.isEmpty && !loading {
+                // UX-06: unified empty state.
+                FeatureStateView(.empty(
+                    icon: "tray",
+                    title: accounts.isEmpty ? "No active accounts" : "No messages",
+                    message: query.isEmpty ? "Nothing matches this view." : "Try clearing your search or filter."
+                ))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VirtualizedEmailList(
@@ -686,9 +765,40 @@ struct LinkedInboxView: View {
                         },
                         onTrash: { id in
                             if let message = envelopeByID[id] { trashMessage(message) }
-                        }
-                    )
+                        },
+                        onTogglePin: { id in
+                            linked.setPinned(id, pinned: !pinnedThreads.contains(id))
+                            pinnedThreads = pinnedThreads.toggledMembership(id)
+                        },
+                        onToggleWaiting: { id in
+                            linked.setWaitingOnThem(id, waiting: !waitingOnThem.contains(id))
+                            waitingOnThem = waitingOnThem.toggledMembership(id)
+                        },
+                        isPinned: { pinnedThreads.contains($0) },
+                        isWaiting: { waitingOnThem.contains($0) },
+                        onBulkApply: { ids, action in
+                            applyBulk(ids, action)
+                        },
+                        onToggleBulkSelect: { id in
+                            if bulkSelection.contains(id) {
+                                bulkSelection.remove(id)
+                            } else {
+                                bulkSelection.insert(id)
+                            }
+                        },
+                        isBulkSelected: { bulkSelection.contains($0) }
+                    ),
+                    multiSelectedIDs: bulkSelection.isEmpty ? nil : bulkSelection
                 )
+            }
+
+            if let outcome = lastBulkOutcome, !bulkSelection.isEmpty || outcome.failures.isEmpty == false {
+                bulkOutcomeBar(outcome)
+            } else if bulkSelection.count > 1 {
+                bulkSelectionBar(count: bulkSelection.count,
+                                  onArchive: { applyBulk(Array(bulkSelection), .archive) },
+                                  onTrash: { applyBulk(Array(bulkSelection), .trash) },
+                                  onClear: { bulkSelection = [] })
             }
 
             if let undoToast {
@@ -732,6 +842,63 @@ struct LinkedInboxView: View {
         }
     }
 
+    // MARK: - Bulk actions (INB-10)
+
+    /// Applies one action to every selected message via the account layer's
+    /// `BulkApply` wrappers, then reports per-item failures inline.
+    private func applyBulk(_ ids: [String], _ action: BulkAction) {
+        let outcome: BulkApply.Outcome
+        switch action {
+        case .markRead: outcome = linked.setUnread(ids, unread: false)
+        case .flag: outcome = linked.setFlagged(ids, flagged: true)
+        case .archive:
+            outcome = linked.setArchived(ids, archived: true)
+            for id in ids { bulkSelection.remove(id) }
+        case .trash:
+            outcome = linked.setTrashed(ids, trashed: true)
+            for id in ids { bulkSelection.remove(id) }
+        case .mute: outcome = linked.setMuted(ids, muted: true)
+        }
+        lastBulkOutcome = outcome
+        if outcome.failures.isEmpty { bulkSelection.subtract(ids) }
+        Task { await loadCached() }
+    }
+
+    private func bulkSelectionBar(count: Int, onArchive: @escaping () -> Void,
+                                  onTrash: @escaping () -> Void, onClear: @escaping () -> Void) -> some View {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                Text("\(count) selected")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Button("Archive", action: onArchive).buttonStyle(.glass).controlSize(.small)
+                Button("Trash", action: onTrash).buttonStyle(.glass).controlSize(.small)
+                Button("Clear", action: onClear).buttonStyle(.plain).font(.caption)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func bulkOutcomeBar(_ outcome: BulkApply.Outcome) -> some View {
+        HStack {
+            Text(outcome.summary).font(.caption.weight(.medium))
+            if !outcome.failures.isEmpty {
+                Text(outcome.failures.map(\.reason).prefix(2).joined(separator: ", "))
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button("Dismiss") { lastBulkOutcome = nil }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: Capsule())
+    }
+
     private func trashMessage(_ message: InboxEnvelope) {
         let nextID = nextVisibleID(after: message.id)
         linked.setTrashed(message.id, trashed: true)
@@ -770,6 +937,11 @@ struct LinkedInboxView: View {
             tagID: tagID,
             searchText: query
         )
+        // Sync pin and Waiting-on-Them state from the thread records so the
+        // context-menu checkmarks survive relaunch (INB-05/09).
+        let ids = accounts.map(\.id)
+        pinnedThreads = await linked.localStore.threadIDs(where: { $0.isPinned }, accountIDs: ids)
+        waitingOnThem = await linked.localStore.threadIDs(where: { $0.waitingOnThem }, accountIDs: ids)
     }
 
     private func scheduleLoadCached() {
@@ -901,6 +1073,7 @@ private struct SelectedEmailViewerPane: View {
 
     @Environment(ComposeStore.self) private var store
     @Environment(LinkedAccounts.self) private var linked
+    @Environment(IdentityStore.self) private var identities
     @Environment(\.openWindow) private var openWindow
 
     @State private var selectedFullEnvelope: InboxEnvelope?
@@ -909,6 +1082,8 @@ private struct SelectedEmailViewerPane: View {
     @State private var fullMessageRetryID = UUID()
     @State private var replyStatus: [String: String] = [:]
     @State private var threadCacheBox = ThreadCacheBox()
+    @State private var threadSiblings: [InboxEnvelope] = []
+    @State private var threadSiblingsAnchorID: String?
 
     @MainActor
     private final class ThreadCacheBox {
@@ -921,12 +1096,24 @@ private struct SelectedEmailViewerPane: View {
                 let message = (selectedFullEnvelope?.id == baseMessage.id ? selectedFullEnvelope : nil) ?? baseMessage
                 let sourceAccount = accounts.first { $0.id == message.accountID } ?? accounts.first
                 let accountTint = sourceAccount?.setup.map { Color(accountRGB: $0.color) } ?? sourceAccount?.provider.tint ?? .accentColor
-                let thread = resolvedThread(for: message, account: sourceAccount)
+                let thread = resolvedThread(for: message, account: sourceAccount, siblings: threadSiblingsAnchorID == message.id ? threadSiblings : [])
+                // ACC-04: alias identities become their own From entries, and
+                // the default selection is the identity matching the reply
+                // recipients (falling back to the account default).
+                let aliasOptions = sourceAccount.map { account in
+                    identities.identitiesByAccount[account.id]?.map { identity in
+                        SenderOption(identity: identity, account: account)
+                    } ?? []
+                } ?? []
+                let resolvedOptions = linked.accounts.map(SenderOption.init(account:)) + aliasOptions
+                let defaultSenderID = senders[message.id]
+                    ?? identities.resolvedReplyIdentity(accountID: message.accountID, to: MIMEParser.parseParticipantList(message.replyAddress).map(\.address)).map(\.id)
+                    ?? message.accountID
 
                 EmailViewer(
                     thread: thread,
                     accountColor: accountTint,
-                    senderOptions: linked.accounts.map(SenderOption.init(account:)),
+                    senderOptions: resolvedOptions,
                     replyRecipient: message.replyAddress,
                     replyBusy: sending.contains(message.id),
                     replyStatus: replyStatus[message.id],
@@ -934,7 +1121,7 @@ private struct SelectedEmailViewerPane: View {
                         texts[message.id] = $0
                         replyStatus[message.id] = nil
                     }),
-                    sender: Binding(get: { senders[message.id] ?? message.accountID },
+                    sender: Binding(get: { defaultSenderID },
                                     set: { senders[message.id] = $0 }),
                     onSendReply: { sendReply(message) },
                     onExpandReply: { expand(message) },
@@ -970,6 +1157,16 @@ private struct SelectedEmailViewerPane: View {
                     onClose: { selection = nil }
                 )
                 .id(message.id)
+                .task(id: message.id) {
+                    // Real threading (RD-01): fetch the message's thread siblings
+                    // so the viewer renders the full conversation. Empty result
+                    // means the DB lookup failed or found nothing — keep the
+                    // single-message thread.
+                    let siblings = await linked.localStore.loadThreadEnvelopes(containingMessageID: message.id)
+                    guard !siblings.isEmpty else { return }
+                    threadSiblings = siblings
+                    threadSiblingsAnchorID = message.id
+                }
                 .overlay(alignment: .top) {
                     if loadingFullMessageID == message.id {
                         HStack(spacing: 8) {
@@ -1001,7 +1198,8 @@ private struct SelectedEmailViewerPane: View {
                     }
                 }
             } else {
-                ContentUnavailableView("Select a message", systemImage: "envelope.open")
+                // UX-06: unified empty state for the reading pane.
+                FeatureStateView(.empty(icon: "envelope.open", title: "Select a message", message: nil))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor).opacity(0.45))
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -1078,7 +1276,7 @@ private struct SelectedEmailViewerPane: View {
         }
     }
 
-    private func resolvedThread(for envelope: InboxEnvelope, account: MailIdentity?) -> EmailThread {
+    private func resolvedThread(for envelope: InboxEnvelope, account: MailIdentity?, siblings: [InboxEnvelope]) -> EmailThread {
         var hasher = Hasher()
         hasher.combine(envelope.id)
         hasher.combine(envelope.hasFullBody)
@@ -1088,16 +1286,19 @@ private struct SelectedEmailViewerPane: View {
         hasher.combine(envelope.attachments.count)
         hasher.combine(envelope.unread)
         hasher.combine(account?.id)
+        // Sibling identity + freshness: any body/download change in the
+        // conversation invalidates the cached thread.
+        hasher.combine(siblings.map { "\($0.id):\($0.hasFullBody):\($0.body?.count ?? 0):\($0.htmlBody?.count ?? 0)" })
         let signature = hasher.finalize()
         if let cached = threadCacheBox.entry, cached.id == envelope.id && cached.signature == signature {
             return cached.thread
         }
-        let thread = emailThread(from: envelope, account: account)
+        let thread = emailThread(from: envelope, account: account, siblings: siblings)
         threadCacheBox.entry = (envelope.id, signature, thread)
         return thread
     }
 
-    private func emailThread(from envelope: InboxEnvelope, account: MailIdentity?) -> EmailThread {
+    private func emailThread(from envelope: InboxEnvelope, account: MailIdentity?, siblings: [InboxEnvelope] = []) -> EmailThread {
         let senderParticipant = MIMEParser.parseParticipantList(envelope.sender).first
             ?? EmailParticipant(name: envelope.sender, address: envelope.replyAddress)
         let fallbackTo = account.map { [EmailParticipant(name: $0.name, address: $0.address)] } ?? []
@@ -1127,13 +1328,40 @@ private struct SelectedEmailViewerPane: View {
             attachments: envelope.attachments,
             rawHeaders: envelope.rawHeaders.isEmpty ? defaultHeaders : envelope.rawHeaders
         )
+        // Siblings arrive oldest-first from the DB; the selected (often
+        // hydrated) message takes its chronological place among them.
+        let siblingMessages = siblings.compactMap { sibling -> EmailMessage? in
+            guard sibling.id != envelope.id else { return nil }
+            let siblingSender = MIMEParser.parseParticipantList(sibling.sender).first
+                ?? EmailParticipant(name: sibling.sender, address: sibling.replyAddress)
+            let siblingTo = sibling.toAddresses.isEmpty
+                ? fallbackTo
+                : MIMEParser.parseParticipantList(sibling.toAddresses)
+            return EmailMessage(
+                id: sibling.id,
+                sender: siblingSender,
+                to: siblingTo,
+                cc: MIMEParser.parseParticipantList(sibling.ccAddresses),
+                replyTo: MIMEParser.parseParticipantList(sibling.replyAddress),
+                subject: sibling.subject,
+                sentAt: sibling.received,
+                formattedTime: sibling.received?.formatted(date: .abbreviated, time: .shortened) ?? "",
+                isUnread: sibling.unread,
+                textBody: sibling.body ?? sibling.snippet,
+                htmlBody: sibling.htmlBody,
+                inlineImages: sibling.inlineImages,
+                attachments: sibling.attachments,
+                rawHeaders: sibling.rawHeaders
+            )
+        }
+        let allMessages = (siblingMessages + [message]).sorted { ($0.sentAt ?? .distantPast) < ($1.sentAt ?? .distantPast) }
         return EmailThread(
-            id: envelope.id,
+            id: siblings.isEmpty ? envelope.id : siblings.first?.id ?? envelope.id,
             accountName: account?.name ?? "Mailbox",
             accountColorRGB: account?.setup?.color,
             subject: envelope.subject,
             primarySender: senderParticipant,
-            messages: [message],
+            messages: allMessages,
             isNewsletterLike: envelope.subscription
         )
     }
@@ -1150,7 +1378,12 @@ private struct SelectedEmailViewerPane: View {
 
     private func draft(for message: InboxEnvelope, forward: Bool) -> MailDraft {
         var draft = MailDraft()
-        draft.account = senders[message.id] ?? message.accountID
+        // Resolve the picked sender to its owning account and address: the
+        // send path looks up an account by draft.account and treats a
+        // differing draft.from as the alias override (ACC-04).
+        let picked = replySenderOptions(for: message).first { $0.id == (senders[message.id] ?? message.accountID) }
+        draft.account = picked?.accountID ?? message.accountID
+        draft.from = picked?.address ?? ""
         draft.kind = forward ? .forward : .reply
         draft.to = forward ? "" : message.replyAddress
         let prefix = forward ? "Fwd:" : "Re:"
@@ -1168,6 +1401,16 @@ private struct SelectedEmailViewerPane: View {
             if !forward { texts[message.id] = nil }
             openWindow(id: "compose", value: draft.id)
         } catch { replyStatus[message.id] = error.localizedDescription }
+    }
+
+    /// From options for a reply: all linked accounts plus the message
+    /// account's alias identities (ACC-04).
+    private func replySenderOptions(for message: InboxEnvelope) -> [SenderOption] {
+        let aliasOptions = identities.identitiesByAccount[message.accountID]?.compactMap { identity -> SenderOption? in
+            guard let account = linked.accounts.first(where: { $0.id == message.accountID }) else { return nil }
+            return SenderOption(identity: identity, account: account)
+        } ?? []
+        return linked.accounts.map(SenderOption.init(account:)) + aliasOptions
     }
 
     private func sendReply(_ message: InboxEnvelope) {
