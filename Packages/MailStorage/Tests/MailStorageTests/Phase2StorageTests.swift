@@ -13,7 +13,7 @@ struct Phase2StorageTests {
         try MailDatabase()
     }
 
-    private func makeAccount(_ db: MailDatabase, id: String) throws {
+    private func makeAccount(_ db: MailDatabase, id: String) async throws {
         try await db.upsertAccount(AccountRecord(
             id: id,
             provider: .icloud,
