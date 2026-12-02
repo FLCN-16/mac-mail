@@ -94,7 +94,7 @@ final class DeepLinkRouter {
 /// thread notification routes through `DeepLinkRouter`.
 @MainActor
 final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate {
-    static let threadIDKey = "macmail.threadID"
+    nonisolated static let threadIDKey = "macmail.threadID"
 
     private let deepLinkRouter: DeepLinkRouter
 

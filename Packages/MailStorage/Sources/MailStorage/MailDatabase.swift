@@ -9,7 +9,8 @@ import MailCore
 /// Central actor owning the encrypted local SQLite database (`mail.sqlite` via AES-256-GCM VFS)
 /// and encrypted attachment blob store. Uses WAL mode for concurrent read-only WidgetKit access.
 public actor MailDatabase {
-    public let databaseURL: URL?
+    // Immutable and set during init, so any isolation domain may read it.
+    nonisolated public let databaseURL: URL?
     public let blobStore: AttachmentBlobStore
     public let isEncrypted: Bool
     let conn: SQLiteConnection
