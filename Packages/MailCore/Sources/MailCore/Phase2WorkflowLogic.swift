@@ -186,7 +186,7 @@ public enum BulkApply {
     /// aborting on the first throw.
     public static func apply(_ ids: [String], action: (String) throws -> Void) -> Outcome {
         var applied: [String] = []
-        var failures: [(String, String)] = []
+        var failures: [Failure] = []
         for id in ids {
             do {
                 try action(id)
