@@ -15,7 +15,7 @@ struct MailStorageTests {
     func multiAccountFoldersAndTabs() async throws {
         let db = try MailDatabase()
         let versions = try await db.appliedMigrationVersions()
-        #expect(versions == [1, 2, 3, 4])
+        #expect(versions == [1, 2, 3, 4, 5])
 
         let defaultTabs = try await db.fetchInboxTabs()
         #expect(defaultTabs.map(\.slug) == ["primary", "updates", "promotions"])
@@ -402,7 +402,7 @@ struct MailStorageTests {
 
         #expect(try Data(contentsOf: legacyURL).prefix(16) == Data("SQLite format 3\0".utf8))
         let migratedDB = try MailDatabase(directoryURL: legacyDir, encryptionKey: key)
-        #expect(try await migratedDB.appliedMigrationVersions() == [1, 2, 3, 4])
+        #expect(try await migratedDB.appliedMigrationVersions() == [1, 2, 3, 4, 5])
         #expect(try Data(contentsOf: legacyURL).prefix(16) != Data("SQLite format 3\0".utf8))
     }
 
@@ -804,5 +804,69 @@ struct MailStorageTests {
         let url = MailDatabase.defaultContainerURL()
         #expect(url.path.hasSuffix("MacMail"))
         #endif
+    }
+
+    // MARK: - Server-Truth Mutations (INB-07)
+
+    @Test("Pending mutation queue persists, fails, retries, and drains in order")
+    func pendingServerMutationQueueLifecycle() async throws {
+        let db = try MailDatabase()
+        #expect(try await db.appliedMigrationVersions() == [1, 2, 3, 4, 5])
+
+        let first = PendingServerMutationRecord(
+            accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,
+            kind: .markFlagged, createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let second = PendingServerMutationRecord(
+            accountID: "acc-q", messageID: "acc-q:11", providerUID: 11,
+            kind: .moveToTrash, createdAt: Date(timeIntervalSince1970: 200)
+        )
+        try await db.enqueuePendingServerMutation(first)
+        try await db.enqueuePendingServerMutation(second)
+
+        var queue = try await db.fetchPendingServerMutations(accountID: "acc-q")
+        #expect(queue.map(\.kind) == [.markFlagged, .moveToTrash])
+        #expect(try await db.countPendingServerMutations(accountID: "acc-q") == 2)
+
+        // A failed server attempt is recorded and stays queued.
+        try await db.recordPendingServerMutationFailure(id: first.id, error: "connection dropped")
+        queue = try await db.fetchPendingServerMutations(accountID: "acc-q")
+        #expect(queue.first?.attemptCount == 1)
+        #expect(queue.first?.lastError == "connection dropped")
+
+        // Success drains the entry.
+        try await db.dequeuePendingServerMutation(id: first.id)
+        queue = try await db.fetchPendingServerMutations(accountID: "acc-q")
+        #expect(queue.map(\.id) == [second.id])
+
+        // Account purge removes the whole spool.
+        try await db.deletePendingServerMutations(accountID: "acc-q")
+        #expect(try await db.countPendingServerMutations(accountID: "acc-q") == 0)
+    }
+
+    @Test("Mutation planner supersedes older records for the same message and keeps unaddressable ones queued")
+    func serverMutationPlannerSupersedesAndDefers() {
+        let flag = PendingServerMutationRecord(
+            id: "m1", accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,
+            kind: .markFlagged, createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let trash = PendingServerMutationRecord(
+            id: "m2", accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,
+            kind: .moveToTrash, createdAt: Date(timeIntervalSince1970: 200)
+        )
+        let unaddressable = PendingServerMutationRecord(
+            id: "m3", accountID: "acc-q", messageID: "acc-q:12", providerUID: nil,
+            kind: .markRead, createdAt: Date(timeIntervalSince1970: 300)
+        )
+        let otherMessage = PendingServerMutationRecord(
+            id: "m4", accountID: "acc-q", messageID: "acc-q:11", providerUID: 11,
+            kind: .markUnflagged, createdAt: Date(timeIntervalSince1970: 400)
+        )
+
+        let plan = ServerMutationPlanner.plan(for: [flag, trash, unaddressable, otherMessage])
+        // flag is folded into trash for the same message; the unaddressable
+        // record is kept queued for a UID-bearing retry.
+        #expect(plan.supersededRecordIDs == ["m1"])
+        #expect(plan.operations.map(\.recordID) == ["m2", "m3", "m4"])
     }
 }

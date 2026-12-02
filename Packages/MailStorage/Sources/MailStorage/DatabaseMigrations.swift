@@ -11,7 +11,8 @@ enum DatabaseMigrations {
         Migration(version: 1, name: "initial_mail_schema", sql: v1SchemaSQL),
         Migration(version: 2, name: "message_body_downloaded_flag", sql: v2SchemaSQL),
         Migration(version: 3, name: "senders_table", sql: v3SchemaSQL),
-        Migration(version: 4, name: "sender_unsubscribe_columns", sql: v4SchemaSQL)
+        Migration(version: 4, name: "sender_unsubscribe_columns", sql: v4SchemaSQL),
+        Migration(version: 5, name: "pending_server_mutations", sql: v5SchemaSQL)
     ]
 
     static func migrate(_ connection: SQLiteConnection) throws {
@@ -710,5 +711,20 @@ enum DatabaseMigrations {
     ALTER TABLE senders ADD COLUMN supports_one_click_unsubscribe INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE senders ADD COLUMN list_id TEXT;
     ALTER TABLE senders ADD COLUMN unsubscribed_at REAL;
+    """
+
+    private static let v5SchemaSQL = """
+    CREATE TABLE IF NOT EXISTS pending_server_mutations (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        provider_uid INTEGER,
+        uid_validity INTEGER,
+        mutation TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_pending_mutations_account ON pending_server_mutations(account_id, created_at);
     """
 }

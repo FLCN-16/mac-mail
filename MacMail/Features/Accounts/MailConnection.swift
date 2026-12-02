@@ -83,6 +83,10 @@ struct AccountSyncState: Equatable, Sendable {
     var phase: Phase = .idle
     var totalCount: Int = 0
     var downloadedCount: Int = 0
+    // Server-truth mutation surface (INB-07): a nonzero count or a non-nil
+    // error means local edits have not fully reached the IMAP server yet.
+    var pendingServerMutations: Int = 0
+    var lastMutationError: String? = nil
 
     var remainingCount: Int { max(0, totalCount - downloadedCount) }
     var fractionCompleted: Double {
@@ -312,39 +316,185 @@ final class LinkedAccounts {
     func markForReply(_ id: String, marked: Bool) {
         if marked { replyQueue.insert(id) } else { replyQueue.remove(id) }
         defaults.set(Array(replyQueue), forKey: "linkedReplyQueue")
-        Task { try? await localStore.database?.setThreadNeedsReply(threadID: id, needsReply: marked) }
+        performLocalDBWrite(messageID: id) { db in
+            try await db.setThreadNeedsReply(threadID: id, needsReply: marked)
+        }
+    }
+
+    // MARK: - Server-Truth Mutations (INB-07)
+
+    /// Parses the IMAP UID embedded in the app-layer message id (`account:uid`).
+    private func providerUID(fromMessageID id: String) -> UInt32? {
+        let parts = id.split(separator: ":")
+        guard parts.count >= 2, let raw = UInt32(parts[1]) else { return nil }
+        return raw
+    }
+
+    /// Local-first persistence with surfaced failures: the UI keeps working,
+    /// but a failed local write is never silently dropped — it lands in the
+    /// account's sync state (replaces the old `try?` anti-pattern).
+    private func performLocalDBWrite(messageID id: String, _ write: @escaping (MailDatabase) async throws -> Void) {
+        guard let db = localStore.database else { return }
+        Task {
+            do {
+                try await write(db)
+            } catch {
+                await recordMutationFailure(accountID: accountID(fromMessageID: id), error: "Local write failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func accountID(fromMessageID id: String) -> String {
+        id.split(separator: ":").first.map(String.init) ?? ""
+    }
+
+    /// Queues a mutation for IMAP propagation and kicks the drain pass.
+    private func enqueueServerMutation(messageID id: String, kind: PendingServerMutationRecord.Kind) {
+        guard let db = localStore.database else { return }
+        let accountID = accountID(fromMessageID: id)
+        Task {
+            do {
+                try await db.enqueuePendingServerMutation(PendingServerMutationRecord(
+                    accountID: accountID,
+                    messageID: id,
+                    providerUID: providerUID(fromMessageID: id),
+                    kind: kind
+                ))
+                await refreshMutationHealth(accountID: accountID)
+                await propagatePendingMutations(for: accountID)
+            } catch {
+                await recordMutationFailure(accountID: accountID, error: "Could not queue server update: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func recordMutationFailure(accountID: String, error: String) {
+        guard !accountID.isEmpty else { return }
+        var state = syncStates[accountID] ?? AccountSyncState()
+        state.lastMutationError = error
+        syncStates[accountID] = state
+    }
+
+    private func refreshMutationHealth(accountID: String) async {
+        guard let db = localStore.database else { return }
+        do {
+            let pending = try await db.countPendingServerMutations(accountID: accountID)
+            var state = syncStates[accountID] ?? AccountSyncState()
+            state.pendingServerMutations = pending
+            if pending == 0 { state.lastMutationError = nil }
+            syncStates[accountID] = state
+        } catch {
+            await recordMutationFailure(accountID: accountID, error: "Mutation queue read failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Drains the durable spool toward the IMAP server (INB-07).
+    /// Local state is already applied; this is the convergence pass. Failures
+    /// stay queued with an incremented attempt count and surface through the
+    /// account's sync state — nothing is silently dropped.
+    func propagatePendingMutations(for accountID: String) async {
+        guard let db = localStore.database,
+              let account = accounts.first(where: { $0.id == accountID }),
+              account.provider != .outlook else { return }
+        do {
+            let queue = try await db.fetchPendingServerMutations(accountID: accountID)
+            guard !queue.isEmpty else {
+                await refreshMutationHealth(accountID: accountID)
+                return
+            }
+            let plan = ServerMutationPlanner.plan(for: queue)
+            for supersededID in plan.supersededRecordIDs {
+                try await db.dequeuePendingServerMutation(id: supersededID)
+            }
+            guard !plan.operations.isEmpty else {
+                await refreshMutationHealth(accountID: accountID)
+                return
+            }
+            let password = try CredentialVault.read(account.credentialKey)
+            let server = try await openInbox(account, secret: password)
+            // Mutations originate in the inbox list in this phase; the
+            // selected mailbox is the source for moves.
+            _ = try await server.selectMailbox("INBOX")
+            let archiveName = try await db.findFolder(accountID: accountID, role: .archive)?.providerID
+            let trashName = try await db.findFolder(accountID: accountID, role: .trash)?.providerID
+
+            for operation in plan.operations {
+                do {
+                    try await Self.executeOnServer(operation, server: server, archiveName: archiveName, trashName: trashName)
+                    try await db.dequeuePendingServerMutation(id: operation.recordID)
+                } catch {
+                    try await db.recordPendingServerMutationFailure(id: operation.recordID, error: error.localizedDescription)
+                    await recordMutationFailure(accountID: accountID, error: "Server update pending: \(error.localizedDescription)")
+                }
+            }
+            try? await server.disconnect()
+            await refreshMutationHealth(accountID: accountID)
+        } catch {
+            await recordMutationFailure(accountID: accountID, error: "Server update pending: \(error.localizedDescription)")
+            await refreshMutationHealth(accountID: accountID)
+        }
+    }
+
+    private static func executeOnServer(
+        _ operation: ServerMutationPlanner.Operation,
+        server: IMAPServer,
+        archiveName: String?,
+        trashName: String?
+    ) async throws {
+        guard let uid = operation.providerUID else {
+            throw LinkMailError.message("The message has no IMAP identifier yet; it will sync after the next refresh.")
+        }
+        let target = MessageIdentifierSet<UID>(UID(uid))
+        switch operation.kind {
+        case .markFlagged:
+            try await server.store(flags: [.flagged], on: target, operation: .add)
+        case .markUnflagged:
+            try await server.store(flags: [.flagged], on: target, operation: .remove)
+        case .markRead:
+            try await server.store(flags: [.seen], on: target, operation: .add)
+        case .markUnread:
+            try await server.store(flags: [.seen], on: target, operation: .remove)
+        case .moveToArchive:
+            guard let archiveName else { throw LinkMailError.message("No archive mailbox is configured for this account.") }
+            try await server.move(message: UID(uid), to: archiveName)
+        case .moveToTrash:
+            guard let trashName else { throw LinkMailError.message("No trash mailbox is configured for this account.") }
+            try await server.move(message: UID(uid), to: trashName)
+        case .moveToInbox:
+            try await server.move(message: UID(uid), to: "INBOX")
+        }
     }
 
     func setArchived(_ id: String, archived: Bool) {
         if archived { archivedIDs.insert(id) } else { archivedIDs.remove(id) }
         defaults.set(Array(archivedIDs), forKey: "linkedArchivedIDs")
-        Task {
-            guard let db = localStore.database,
-                  let accountID = id.split(separator: ":").first.map(String.init),
-                  let inbox = try? await db.findFolder(accountID: accountID, role: .inbox),
-                  let archive = try? await db.findFolder(accountID: accountID, role: .archive) else { return }
+        performLocalDBWrite(messageID: id) { db in
+            guard let accountID = id.split(separator: ":").first.map(String.init),
+                  let inbox = try await db.findFolder(accountID: accountID, role: .inbox),
+                  let archive = try await db.findFolder(accountID: accountID, role: .archive) else { return }
             if archived {
-                try? await db.moveThread(id, fromFolderID: inbox.id, toFolderID: archive.id)
+                try await db.moveThread(id, fromFolderID: inbox.id, toFolderID: archive.id)
             } else {
-                try? await db.moveThread(id, fromFolderID: archive.id, toFolderID: inbox.id)
+                try await db.moveThread(id, fromFolderID: archive.id, toFolderID: inbox.id)
             }
         }
+        enqueueServerMutation(messageID: id, kind: archived ? .moveToArchive : .moveToInbox)
     }
 
     func setTrashed(_ id: String, trashed: Bool) {
         if trashed { trashedIDs.insert(id) } else { trashedIDs.remove(id) }
         defaults.set(Array(trashedIDs), forKey: "linkedTrashedIDs")
-        Task {
-            guard let db = localStore.database,
-                  let accountID = id.split(separator: ":").first.map(String.init),
-                  let inbox = try? await db.findFolder(accountID: accountID, role: .inbox),
-                  let trash = try? await db.findFolder(accountID: accountID, role: .trash) else { return }
+        performLocalDBWrite(messageID: id) { db in
+            guard let accountID = id.split(separator: ":").first.map(String.init),
+                  let inbox = try await db.findFolder(accountID: accountID, role: .inbox),
+                  let trash = try await db.findFolder(accountID: accountID, role: .trash) else { return }
             if trashed {
-                try? await db.moveThread(id, fromFolderID: inbox.id, toFolderID: trash.id)
+                try await db.moveThread(id, fromFolderID: inbox.id, toFolderID: trash.id)
             } else {
-                try? await db.moveThread(id, fromFolderID: trash.id, toFolderID: inbox.id)
+                try await db.moveThread(id, fromFolderID: trash.id, toFolderID: inbox.id)
             }
         }
+        enqueueServerMutation(messageID: id, kind: trashed ? .moveToTrash : .moveToInbox)
     }
 
     private var pendingPersistTasks: [String: Task<Void, Never>] = [:]
@@ -382,7 +532,10 @@ final class LinkedAccounts {
         } else if let data = try? JSONEncoder().encode(localFlagOverrides) {
             defaults.set(data, forKey: "linkedFlagOverrides")
         }
-        Task { try? await localStore.database?.setThreadFlagged(threadID: id, flagged: flagged) }
+        performLocalDBWrite(messageID: id) { db in
+            try await db.setThreadFlagged(threadID: id, flagged: flagged)
+        }
+        enqueueServerMutation(messageID: id, kind: flagged ? .markFlagged : .markUnflagged)
     }
 
     func setUnread(_ id: String, unread: Bool) {
@@ -392,7 +545,10 @@ final class LinkedAccounts {
         } else if let data = try? JSONEncoder().encode(localReadOverrides) {
             defaults.set(data, forKey: "linkedReadOverrides")
         }
-        Task { try? await localStore.database?.setThreadUnread(threadID: id, unread: unread) }
+        performLocalDBWrite(messageID: id) { db in
+            try await db.setThreadUnread(threadID: id, unread: unread)
+        }
+        enqueueServerMutation(messageID: id, kind: unread ? .markUnread : .markRead)
     }
 
     func isFlagged(_ envelope: InboxEnvelope) -> Bool {
@@ -589,6 +745,9 @@ final class LinkedAccounts {
     ) async throws {
         syncStates[account.id] = AccountSyncState(phase: .counting, totalCount: 0, downloadedCount: 0)
         do {
+            // Reconcile first: any locally-applied mutation that has not yet
+            // reached the server retries at the start of every sync (INB-07).
+            await propagatePendingMutations(for: account.id)
             if account.provider == .outlook {
                 try await syncOutlookProgressively(account, batchSize: batchSize, onBatch: onBatch)
                 return
