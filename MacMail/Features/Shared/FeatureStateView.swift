@@ -38,6 +38,18 @@ struct FeatureStateView<Content: View>: View {
         self.content = content
     }
 
+    /// Convenience for states that render no content (loading/empty/error).
+    init(
+        _ state: FeatureState,
+        retryTitle: String? = "Try Again",
+        onRetry: (() -> Void)? = nil
+    ) where Content == EmptyView {
+        self.state = state
+        self.retryTitle = retryTitle
+        self.onRetry = onRetry
+        self.content = { EmptyView() }
+    }
+
     var body: some View {
         switch state {
         case .loading:
