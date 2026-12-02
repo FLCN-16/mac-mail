@@ -20,10 +20,12 @@ extension MailDatabase {
     }
 
     public func appPreference<T: Codable & Equatable & Sendable>(key: String, as type: T.Type) throws -> T? {
-        guard let json = try conn.queryOne(
+        let json: String? = try conn.queryOne(
             "SELECT value_json FROM app_preferences WHERE key = ?;",
-            arguments: [.init(key)]
-        )({ try $0.string("value_json") }) else { return nil }
+            arguments: [.init(key)],
+            map: { try $0.string("value_json") }
+        )
+        guard let json else { return nil }
         guard let data = json.data(using: .utf8) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
