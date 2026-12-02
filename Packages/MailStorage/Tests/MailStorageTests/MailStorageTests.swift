@@ -643,4 +643,23 @@ struct MailStorageTests {
         #expect(snapshots.first?.attachments.map(\.filename) == ["spec.pdf"])
         #expect(snapshots.first?.tags.map(\.id) == ["tag-vip"])
     }
+
+    /// Characterization test for the widget defect recorded in
+    /// `Docs/SurveyVerification.md` finding 3: with no app group configured,
+    /// `defaultContainerURL()` resolves *inside the calling process's* sandbox
+    /// container. The widget extension therefore reads its own (empty) support
+    /// directory, never the app's database. Phase 4 (SYS-01) fixes this by
+    /// adding an app-group entitlement and passing `appGroupID:` — this
+    /// expectation must be flipped deliberately at that point.
+    @Test("defaultContainerURL without an app group falls back to the calling process's Application Support")
+    func testDefaultContainerURLFallsBackToProcessLocalApplicationSupport() throws {
+        let url = MailDatabase.defaultContainerURL()
+        let standardURL = URL.applicationSupportDirectory
+            .appending(path: "MacMail", directoryHint: .isDirectory)
+        #expect(url.standardizedFileURL == standardURL.standardizedFileURL)
+        // The shared-container branch is only reachable when an app group ID
+        // is supplied; the no-argument call used by the widget must never
+        // produce a group path.
+        #expect(!url.path(percentEncoded: false).contains("Shared/AppGroup"))
+    }
 }
