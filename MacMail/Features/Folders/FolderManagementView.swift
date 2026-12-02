@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 /// Tree of every account's provider folders with create/rename/delete for
 /// custom folders, plus `.eml` import into the selected account.
 struct FolderManagementView: View {
+    /// `.eml` files: the system email-message UTI. There is no `UTType.email`
+    /// constant, so declare the imported UTI explicitly.
+    private let emlType = UTType(importedAs: "com.apple.mail.email-message") ?? UTType.data
     @Environment(LinkedAccounts.self) private var linked
     @Environment(LocalMailStore.self) private var store
 
@@ -42,7 +45,7 @@ struct FolderManagementView: View {
                 showingImporter = true
             }
         }
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.email]) { result in
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [emlType]) { result in
             importEML(result)
         }
         .alert("Mailbox error", isPresented: Binding(

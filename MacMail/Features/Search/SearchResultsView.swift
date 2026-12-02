@@ -56,7 +56,7 @@ struct SearchResultsView: View {
                 }
                 Menu {
                     Button("Any folder") { scopeFolderRole = nil }
-                    ForEach(FolderRole.allCases.filter { $0 != .custom && $0 != .label }) { role in
+                    ForEach(FolderRole.allCases.filter { $0 != .custom && $0 != .label }, id: \.self) { role in
                         Button(role.rawValue.capitalized) { scopeFolderRole = role }
                     }
                 } label: {
