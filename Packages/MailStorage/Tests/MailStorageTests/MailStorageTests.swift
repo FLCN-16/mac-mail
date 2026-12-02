@@ -15,7 +15,7 @@ struct MailStorageTests {
     func multiAccountFoldersAndTabs() async throws {
         let db = try MailDatabase()
         let versions = try await db.appliedMigrationVersions()
-        #expect(versions == [1, 2, 3, 4, 5])
+        #expect(versions == [1, 2, 3, 4, 5, 6, 7])
 
         let defaultTabs = try await db.fetchInboxTabs()
         #expect(defaultTabs.map(\.slug) == ["primary", "updates", "promotions"])
@@ -402,7 +402,7 @@ struct MailStorageTests {
 
         #expect(try Data(contentsOf: legacyURL).prefix(16) == Data("SQLite format 3\0".utf8))
         let migratedDB = try MailDatabase(directoryURL: legacyDir, encryptionKey: key)
-        #expect(try await migratedDB.appliedMigrationVersions() == [1, 2, 3, 4, 5])
+        #expect(try await migratedDB.appliedMigrationVersions() == [1, 2, 3, 4, 5, 6, 7])
         #expect(try Data(contentsOf: legacyURL).prefix(16) != Data("SQLite format 3\0".utf8))
     }
 
@@ -811,7 +811,7 @@ struct MailStorageTests {
     @Test("Pending mutation queue persists, fails, retries, and drains in order")
     func pendingServerMutationQueueLifecycle() async throws {
         let db = try MailDatabase()
-        #expect(try await db.appliedMigrationVersions() == [1, 2, 3, 4, 5])
+        #expect(try await db.appliedMigrationVersions() == [1, 2, 3, 4, 5, 6, 7])
 
         let first = PendingServerMutationRecord(
             accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,

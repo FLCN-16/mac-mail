@@ -84,7 +84,10 @@ public enum MailImport {
     }
 
     private static func trimmed(_ value: String) -> String {
-        value.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+        // Whitespace-only trim: Message-ID / In-Reply-To values keep their
+        // angle brackets so imported mail threads against synced messages,
+        // which store the raw header value (EmailHeaderAnalyzer).
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func prefix(_ text: String, upTo length: Int) -> String {

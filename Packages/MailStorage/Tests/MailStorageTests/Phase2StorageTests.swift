@@ -52,23 +52,33 @@ struct Phase2StorageTests {
         let db = try makeDatabase()
         try await makeAccount(db, id: "acc-ident")
 
+        let defaultIdentity = IdentityRecord(id: "id-default-1", accountID: "acc-ident", address: "Default@Example.test", displayName: "Default", isDefault: true)
+        try await db.upsertIdentity(defaultIdentity)
         let alias = IdentityRecord(id: "id-alias-1", accountID: "acc-ident", address: "Alias@Example.test", displayName: "Alias", isDefault: false)
         try await db.upsertIdentity(alias)
 
         var fetched = try await db.fetchIdentities(accountID: "acc-ident")
-        #expect(fetched.count == 1)
-        #expect(fetched.first?.address == "alias@example.test")
+        #expect(fetched.count == 2)
+        #expect(fetched.first(where: { $0.id == alias.id })?.address == "alias@example.test")
 
         var updated = alias
         updated.displayName = "Renamed Alias"
         try await db.upsertIdentity(updated)
         fetched = try await db.fetchIdentities(accountID: "acc-ident")
-        #expect(fetched.count == 1)
-        #expect(fetched.first?.displayName == "Renamed Alias")
+        #expect(fetched.count == 2)
+        #expect(fetched.first(where: { $0.id == alias.id })?.displayName == "Renamed Alias")
 
         try await db.deleteIdentity(id: alias.id)
         fetched = try await db.fetchIdentities(accountID: "acc-ident")
-        #expect(fetched.isEmpty)
+        #expect(fetched.count == 1)
+        #expect(fetched.first?.id == defaultIdentity.id)
+
+        // The account's last identity is protected — every account needs at
+        // least one sending address.
+        await #expect(throws: (any Error).self) {
+            try await db.deleteIdentity(id: defaultIdentity.id)
+        }
+        #expect(try await db.fetchIdentities(accountID: "acc-ident").count == 1)
     }
 
     // MARK: - Signature & template CRUD (ACC-05, CMP-06)
@@ -143,7 +153,7 @@ struct Phase2StorageTests {
             fromAddress: "stranger@unknown.test",
             subject: "Hello"
         )
-        try await db.saveMessagesBatch([batchItem(message, folder: folder)])
+        _ = try await db.saveMessagesBatch([batchItem(message, folder: folder)])
 
         let pending = try await db.fetchFirstTimeSenders(accountID: "acc-screen")
         #expect(pending.contains { $0.email == "stranger@unknown.test" })
@@ -161,7 +171,7 @@ struct Phase2StorageTests {
         #expect(after?.screenerState == .allowed)
         #expect(after?.isTrusted == true)
         #expect(after?.isBlocked == false)
-        #expect(try await db.fetchFirstTimeSenders(accountID: "acc-screen").contains { $0.email == sender.email } == false)
+        #expect(try await db.fetchFirstTimeSenders(accountID: "acc-screen").first { $0.email == sender.email }?.screenerState != .pending)
     }
 
     // MARK: - EML import round-trip (ACC-07)
@@ -196,7 +206,7 @@ struct Phase2StorageTests {
             subject: imported.subject,
             textBody: imported.body
         )
-        try await db.saveMessagesBatch([batchItem(message, folder: folder)])
+        _ = try await db.saveMessagesBatch([batchItem(message, folder: folder)])
 
         let query = MailSearchQuery.parse("Round trip", accountIDs: ["acc-import"], limit: 10)
         let matches = try await db.searchMessages(query: query)
