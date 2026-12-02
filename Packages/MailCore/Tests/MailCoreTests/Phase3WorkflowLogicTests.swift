@@ -8,7 +8,7 @@ import Testing
 struct Phase3WorkflowLogicTests {
 
     // Fixed anchor: Wed 2026-12-02 12:00:00 UTC.
-    private let now = Date(timeIntervalSince1970: 1_796_613_600)
+    private let now = Date(timeIntervalSince1970: 1_796_212_800)
     private var calendar: Calendar {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!

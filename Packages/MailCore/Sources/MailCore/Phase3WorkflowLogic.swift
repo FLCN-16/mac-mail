@@ -153,9 +153,17 @@ public enum CommitmentDateParser {
                 }
             }
             // Locale weekday symbols (e.g. French "mardi") — bare form only.
-            for (index, symbol) in cal.veryShortWeekdaySymbols.enumerated() {
-                let weekday = index + 1
-                let symbol = symbol.lowercased()
+            // Symbols come from the injected locale, not the calendar's, so
+            // callers control localization.
+            var localeSymbols: [(symbol: String, weekday: Int)] = []
+            for (index, symbol) in locale.weekdaySymbols.enumerated() {
+                localeSymbols.append((symbol.lowercased(), index + 1))
+            }
+            for (index, symbol) in locale.shortWeekdaySymbols.enumerated() {
+                let trimmed = symbol.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                localeSymbols.append((trimmed, index + 1))
+            }
+            for (symbol, weekday) in localeSymbols {
                 guard symbol.count >= 3,
                       text.range(of: "\\b\(symbol)\\b", options: .regularExpression) != nil else { continue }
                 if let next = nextWeekday(from: now, weekday: weekday, calendar: cal, includingToday: true) {
@@ -172,17 +180,19 @@ public enum CommitmentDateParser {
         { text, now, cal in
             let english = ["january", "february", "march", "april", "may", "june", "july",
                            "august", "september", "october", "november", "december"]
+            // Month names come from the injected locale, not the calendar's,
+            // so callers control localization.
             var months: [String] = english
-            months.append(contentsOf: cal.monthSymbols.map { $0.lowercased() })
-            months.append(contentsOf: cal.shortMonthSymbols.map { $0.lowercased() })
+            months.append(contentsOf: locale.monthSymbols.map { $0.lowercased() })
+            months.append(contentsOf: locale.shortMonthSymbols.map { $0.lowercased() })
             let monthIndex: (String) -> Int? = { token in
                 months.firstIndex(of: token).map { $0 % 12 + 1 }
             }
 
             // "month day[, year]" or "day month[, year]"
             let patterns: [(regex: String, monthFirst: Bool)] = [
-                ("\\b([a-zéûà]+) (\\d{1,2})(st|nd|rd|th)?(,? (\\d{4}))?\\b", true),
-                ("\\b(\\d{1,2})(st|nd|rd|th)? ([a-zéûà]+)(,? (\\d{4}))?\\b", false)
+                ("\\b([a-zà-ÿ]+) (\\d{1,2})(st|nd|rd|th)?(,? (\\d{4}))?\\b", true),
+                ("\\b(\\d{1,2})(st|nd|rd|th)? ([a-zà-ÿ]+)(,? (\\d{4}))?\\b", false)
             ]
             for pattern in patterns {
                 guard let match = text.range(of: pattern.regex, options: .regularExpression) else { continue }
