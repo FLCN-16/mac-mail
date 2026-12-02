@@ -27,6 +27,7 @@ struct InboxView: View {
     }
 
     @Environment(ComposeStore.self) private var composeStore
+    @Environment(OutboxDispatcher.self) private var dispatcher
     @Environment(\.openWindow) private var openWindow
 
     @SceneStorage("linkedMailboxFolder") private var folder = "All inboxes"
@@ -167,7 +168,17 @@ struct InboxView: View {
                     }
                     sectionTitle("On My Mac")
                     draftGroup("Drafts", symbol: "doc", queued: false)
-                    draftGroup("Local outbox", symbol: "tray.and.arrow.up", queued: true)
+                    Button {
+                        openWindow(id: "outbox")
+                    } label: {
+                        HStack {
+                            Label("Local outbox", systemImage: "tray.and.arrow.up")
+                            Spacer()
+                            if dispatcher.jobs.contains(where: { $0.status == .failed }) {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.red).font(.caption)
+                            }
+                        }.padding(12).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }.padding(.horizontal, 8).padding(.bottom, 12)
             }
             Divider()

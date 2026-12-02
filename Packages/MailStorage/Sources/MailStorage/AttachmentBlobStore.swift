@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+@preconcurrency import Crypto
+#endif
 import Foundation
 
 /// Content-addressed local blob storage with AES-256-GCM encryption at rest and strict path-traversal protection (`T26`).

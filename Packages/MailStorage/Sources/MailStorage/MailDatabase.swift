@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+@preconcurrency import Crypto
+#endif
 import Foundation
 import MailCore
 
@@ -12,11 +16,18 @@ public actor MailDatabase {
 
     /// Default App Support / App Group directory for `mail.sqlite` and attachment blobs.
     public static func defaultContainerURL(appGroupID: String? = nil) -> URL {
+        #if canImport(Darwin)
         if let appGroupID,
            let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
             return groupURL.appending(path: "Library/Application Support/MacMail", directoryHint: .isDirectory)
         }
         return URL.applicationSupportDirectory.appending(path: "MacMail", directoryHint: .isDirectory)
+        #else
+        // Non-Darwin (local test runs only): XDG-style data directory.
+        let dataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/share").path
+        return URL(fileURLWithPath: dataHome, isDirectory: true).appending(path: "MacMail", directoryHint: .isDirectory)
+        #endif
     }
 
     public init(directoryURL: URL, filename: String = "mail.sqlite", encryptionKey: SymmetricKey? = nil) throws {

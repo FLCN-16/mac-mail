@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+@preconcurrency import Crypto
+#endif
 import Foundation
 import MailCore
 import SQLite3
@@ -11,7 +15,7 @@ struct MailStorageTests {
     func multiAccountFoldersAndTabs() async throws {
         let db = try MailDatabase()
         let versions = try await db.appliedMigrationVersions()
-        #expect(versions == [1, 2, 3, 4])
+        #expect(versions == [1, 2, 3, 4, 5])
 
         let defaultTabs = try await db.fetchInboxTabs()
         #expect(defaultTabs.map(\.slug) == ["primary", "updates", "promotions"])
@@ -398,7 +402,7 @@ struct MailStorageTests {
 
         #expect(try Data(contentsOf: legacyURL).prefix(16) == Data("SQLite format 3\0".utf8))
         let migratedDB = try MailDatabase(directoryURL: legacyDir, encryptionKey: key)
-        #expect(try await migratedDB.appliedMigrationVersions() == [1, 2, 3, 4])
+        #expect(try await migratedDB.appliedMigrationVersions() == [1, 2, 3, 4, 5])
         #expect(try Data(contentsOf: legacyURL).prefix(16) != Data("SQLite format 3\0".utf8))
     }
 
@@ -644,6 +648,139 @@ struct MailStorageTests {
         #expect(snapshots.first?.tags.map(\.id) == ["tag-vip"])
     }
 
+    // MARK: - Real Threading (RD-01)
+
+    /// Makes a minimal persisted batch item for one message.
+    private func threadingItem(_ message: MessageRecord, folderID: String) -> PersistedMessageBatchItem {
+        PersistedMessageBatchItem(
+            message: message,
+            threadCategory: "primary",
+            folderMemberships: [(folderID: folderID, providerUID: nil, uidValidity: nil, flagsBitmask: 0)],
+            attachments: [],
+            inlinePictures: [],
+            senderAvatarURL: nil,
+            senderAvatarMimeType: nil,
+            senderAvatarData: nil,
+            senderAvatarSourceKind: nil,
+            isVerifiedBIMI: false
+        )
+    }
+
+    @Test("Thread assignment collapses a three-message conversation into one list thread")
+    func threadAssignmentGroupsConversation() async throws {
+        let db = try MailDatabase()
+        try await db.upsertAccount(AccountRecord(id: "acc-t", provider: .gmail, displayName: "T", email: "t@example.com", credentialRef: "kc-t"))
+        try await db.upsertFolder(FolderRecord(id: "acc-t:inbox", accountID: "acc-t", providerID: "INBOX", name: "Inbox", role: .inbox))
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let root = MessageRecord(
+            id: "t-msg-1", accountID: "acc-t", threadID: "t-msg-1",
+            internetMessageID: "root@x", fromAddress: "root@example.com",
+            subject: "Kickoff", snippet: "root",
+            receivedAt: base
+        )
+        let reply = MessageRecord(
+            id: "t-msg-2", accountID: "acc-t", threadID: "t-msg-2",
+            internetMessageID: "r1@x", inReplyTo: "root@x", references: ["root@x"],
+            fromAddress: "replier@example.com",
+            subject: "Re: Kickoff", snippet: "reply", receivedAt: base + 60
+        )
+        let nested = MessageRecord(
+            id: "t-msg-3", accountID: "acc-t", threadID: "t-msg-3",
+            internetMessageID: "r2@x", inReplyTo: "r1@x", references: ["root@x", "r1@x"],
+            fromAddress: "nested@example.com",
+            subject: "Re: Kickoff", snippet: "nested", receivedAt: base + 120
+        )
+
+        // Root arrives in its own batch, as a real sync would deliver it.
+        try await db.saveMessagesBatch([threadingItem(root, folderID: "acc-t:inbox")])
+
+        // Reply and nested reply arrive together and must adopt the root's thread.
+        let prior = try await db.fetchThreadingIndexes(accountID: "acc-t")
+        let assignment = ThreadAssigner.assign(
+            [reply, nested].map { message in
+                ThreadAssigner.Incoming(
+                    messageID: message.id, accountID: message.accountID, subject: message.subject,
+                    internetMessageID: message.internetMessageID, inReplyTo: message.inReplyTo,
+                    references: message.references, receivedAt: message.receivedAt
+                )
+            },
+            prior: prior
+        )
+        let threadByMessageID = Dictionary(
+            assignment.assignments.map { ($0.messageID, $0.threadID) },
+            uniquingKeysWith: { _, rhs in rhs }
+        )
+        let rethreaded = [reply, nested].map { message in
+            threadingItem(
+                message.withThreadID(threadByMessageID[message.id] ?? message.threadID),
+                folderID: "acc-t:inbox"
+            )
+        }
+        try await db.saveMessagesBatch(rethreaded)
+
+        // A mailbox of 3 related messages shows 1 thread in the list.
+        let snapshots = try await db.fetchThreadListSnapshots(filter: ThreadListFilter(accountIDs: ["acc-t"]))
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.thread.messageCount == 3)
+        let grouped = try await db.fetchThreadMessages(containingMessageID: "t-msg-3")
+        #expect(grouped.map(\.id) == ["t-msg-1", "t-msg-2", "t-msg-3"])
+
+        // A late-arriving parent (reply was persisted first scenario) merges back.
+        let orphan = MessageRecord(
+            id: "t-msg-4", accountID: "acc-t", threadID: "t-msg-4",
+            internetMessageID: "orphan@x", inReplyTo: "lost@x",
+            fromAddress: "orphan@example.com",
+            subject: "Re: Kickoff", snippet: "orphan", receivedAt: base + 180
+        )
+        try await db.saveMessagesBatch([threadingItem(orphan, folderID: "acc-t:inbox")])
+        try await db.reassignThread(from: "t-msg-4", to: root.threadID)
+        let merged = try await db.fetchThreadMessages(containingMessageID: "t-msg-1")
+        #expect(merged.count == 4)
+    }
+
+    @Test("Cross-account threads never merge and orphan replies stay isolated")
+    func threadAssignmentAccountIsolation() async throws {
+        let db = try MailDatabase()
+        try await db.upsertAccount(AccountRecord(id: "acc-a", provider: .icloud, displayName: "A", email: "a@example.com", credentialRef: "kc-a"))
+        try await db.upsertAccount(AccountRecord(id: "acc-b", provider: .outlook, displayName: "B", email: "b@example.com", credentialRef: "kc-b"))
+        try await db.upsertFolder(FolderRecord(id: "acc-a:inbox", accountID: "acc-a", providerID: "INBOX", name: "Inbox", role: .inbox))
+        try await db.upsertFolder(FolderRecord(id: "acc-b:inbox", accountID: "acc-b", providerID: "INBOX", name: "Inbox", role: .inbox))
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        // Same subject + same Message-ID in two accounts: must stay separate threads.
+        try await db.saveMessagesBatch([
+            threadingItem(MessageRecord(
+                id: "x-msg-1", accountID: "acc-a", threadID: "x-msg-1",
+                internetMessageID: "same@x", fromAddress: "a@example.com",
+                subject: "Budget", snippet: "a", receivedAt: base
+            ), folderID: "acc-a:inbox"),
+            threadingItem(MessageRecord(
+                id: "x-msg-2", accountID: "acc-b", threadID: "x-msg-2",
+                internetMessageID: "same@x", fromAddress: "b@example.com",
+                subject: "Budget", snippet: "b", receivedAt: base + 1
+            ), folderID: "acc-b:inbox")
+        ])
+
+        // Orphan reply in acc-a: parent never seen, keeps its own thread.
+        try await db.saveMessagesBatch([
+            threadingItem(MessageRecord(
+                id: "x-msg-3", accountID: "acc-a", threadID: "x-msg-3",
+                internetMessageID: "orphan@x", inReplyTo: "missing@x",
+                fromAddress: "orphan@example.com",
+                subject: "Re: Budget", snippet: "orphan", receivedAt: base + 2
+            ), folderID: "acc-a:inbox")
+        ])
+        try await db.reconcileThreadChains(accountID: "acc-a")
+
+        let aThreads = try await db.fetchThreadListSnapshots(filter: ThreadListFilter(accountIDs: ["acc-a"]))
+        let bThreads = try await db.fetchThreadListSnapshots(filter: ThreadListFilter(accountIDs: ["acc-b"]))
+        #expect(aThreads.count == 2) // root + orphan reply
+        #expect(bThreads.count == 1)
+        #expect(aThreads.map(\.thread.id).contains("x-msg-3"))
+        #expect(bThreads.first?.thread.id == "x-msg-2")
+    }
+
     /// Characterization test for the widget defect recorded in
     /// `Docs/SurveyVerification.md` finding 3: with no app group configured,
     /// `defaultContainerURL()` resolves *inside the calling process's* sandbox
@@ -653,6 +790,7 @@ struct MailStorageTests {
     /// expectation must be flipped deliberately at that point.
     @Test("defaultContainerURL without an app group falls back to the calling process's Application Support")
     func testDefaultContainerURLFallsBackToProcessLocalApplicationSupport() throws {
+        #if canImport(Darwin)
         let url = MailDatabase.defaultContainerURL()
         let standardURL = URL.applicationSupportDirectory
             .appending(path: "MacMail", directoryHint: .isDirectory)
@@ -661,5 +799,74 @@ struct MailStorageTests {
         // is supplied; the no-argument call used by the widget must never
         // produce a group path.
         #expect(!url.path(percentEncoded: false).contains("Shared/AppGroup"))
+        #else
+        // Non-Darwin (local test runs only): pins the XDG-style fallback.
+        let url = MailDatabase.defaultContainerURL()
+        #expect(url.path.hasSuffix("MacMail"))
+        #endif
+    }
+
+    // MARK: - Server-Truth Mutations (INB-07)
+
+    @Test("Pending mutation queue persists, fails, retries, and drains in order")
+    func pendingServerMutationQueueLifecycle() async throws {
+        let db = try MailDatabase()
+        #expect(try await db.appliedMigrationVersions() == [1, 2, 3, 4, 5])
+
+        let first = PendingServerMutationRecord(
+            accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,
+            kind: .markFlagged, createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let second = PendingServerMutationRecord(
+            accountID: "acc-q", messageID: "acc-q:11", providerUID: 11,
+            kind: .moveToTrash, createdAt: Date(timeIntervalSince1970: 200)
+        )
+        try await db.enqueuePendingServerMutation(first)
+        try await db.enqueuePendingServerMutation(second)
+
+        var queue = try await db.fetchPendingServerMutations(accountID: "acc-q")
+        #expect(queue.map(\.kind) == [.markFlagged, .moveToTrash])
+        #expect(try await db.countPendingServerMutations(accountID: "acc-q") == 2)
+
+        // A failed server attempt is recorded and stays queued.
+        try await db.recordPendingServerMutationFailure(id: first.id, error: "connection dropped")
+        queue = try await db.fetchPendingServerMutations(accountID: "acc-q")
+        #expect(queue.first?.attemptCount == 1)
+        #expect(queue.first?.lastError == "connection dropped")
+
+        // Success drains the entry.
+        try await db.dequeuePendingServerMutation(id: first.id)
+        queue = try await db.fetchPendingServerMutations(accountID: "acc-q")
+        #expect(queue.map(\.id) == [second.id])
+
+        // Account purge removes the whole spool.
+        try await db.deletePendingServerMutations(accountID: "acc-q")
+        #expect(try await db.countPendingServerMutations(accountID: "acc-q") == 0)
+    }
+
+    @Test("Mutation planner supersedes older records for the same message and keeps unaddressable ones queued")
+    func serverMutationPlannerSupersedesAndDefers() {
+        let flag = PendingServerMutationRecord(
+            id: "m1", accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,
+            kind: .markFlagged, createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let trash = PendingServerMutationRecord(
+            id: "m2", accountID: "acc-q", messageID: "acc-q:10", providerUID: 10,
+            kind: .moveToTrash, createdAt: Date(timeIntervalSince1970: 200)
+        )
+        let unaddressable = PendingServerMutationRecord(
+            id: "m3", accountID: "acc-q", messageID: "acc-q:12", providerUID: nil,
+            kind: .markRead, createdAt: Date(timeIntervalSince1970: 300)
+        )
+        let otherMessage = PendingServerMutationRecord(
+            id: "m4", accountID: "acc-q", messageID: "acc-q:11", providerUID: 11,
+            kind: .markUnflagged, createdAt: Date(timeIntervalSince1970: 400)
+        )
+
+        let plan = ServerMutationPlanner.plan(for: [flag, trash, unaddressable, otherMessage])
+        // flag is folded into trash for the same message; the unaddressable
+        // record is kept queued for a UID-bearing retry.
+        #expect(plan.supersededRecordIDs == ["m1"])
+        #expect(plan.operations.map(\.recordID) == ["m2", "m3", "m4"])
     }
 }

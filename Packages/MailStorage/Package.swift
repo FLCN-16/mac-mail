@@ -8,12 +8,16 @@ let package = Package(
         .library(name: "MailStorage", targets: ["MailStorage"])
     ],
     dependencies: [
-        .package(path: "../MailCore")
+        .package(path: "../MailCore"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")
     ],
     targets: [
         .target(
             name: "MailStorage",
-            dependencies: ["MailCore"]
+            dependencies: [
+                "MailCore",
+                .product(name: "Crypto", package: "swift-crypto")
+            ]
         ),
         .testTarget(
             name: "MailStorageTests",

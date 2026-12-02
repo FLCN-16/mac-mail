@@ -83,6 +83,10 @@ struct AccountSyncState: Equatable, Sendable {
     var phase: Phase = .idle
     var totalCount: Int = 0
     var downloadedCount: Int = 0
+    // Server-truth mutation surface (INB-07): a nonzero count or a non-nil
+    // error means local edits have not fully reached the IMAP server yet.
+    var pendingServerMutations: Int = 0
+    var lastMutationError: String? = nil
 
     var remainingCount: Int { max(0, totalCount - downloadedCount) }
     var fractionCompleted: Double {
@@ -115,6 +119,10 @@ struct InboxEnvelope: Identifiable, Sendable {
     var hasFullBody: Bool = true
     var providerUID: UInt32? = nil
     var sequenceNumber: UInt32? = nil
+    // RFC 5322 threading headers (RD-01); angle brackets stripped.
+    var internetMessageID: String? = nil
+    var inReplyTo: String? = nil
+    var references: [String] = []
 }
 
 private enum CredentialVault {
@@ -308,39 +316,185 @@ final class LinkedAccounts {
     func markForReply(_ id: String, marked: Bool) {
         if marked { replyQueue.insert(id) } else { replyQueue.remove(id) }
         defaults.set(Array(replyQueue), forKey: "linkedReplyQueue")
-        Task { try? await localStore.database?.setThreadNeedsReply(threadID: id, needsReply: marked) }
+        performLocalDBWrite(messageID: id) { db in
+            try await db.setThreadNeedsReply(threadID: id, needsReply: marked)
+        }
+    }
+
+    // MARK: - Server-Truth Mutations (INB-07)
+
+    /// Parses the IMAP UID embedded in the app-layer message id (`account:uid`).
+    private func providerUID(fromMessageID id: String) -> UInt32? {
+        let parts = id.split(separator: ":")
+        guard parts.count >= 2, let raw = UInt32(parts[1]) else { return nil }
+        return raw
+    }
+
+    /// Local-first persistence with surfaced failures: the UI keeps working,
+    /// but a failed local write is never silently dropped — it lands in the
+    /// account's sync state (replaces the old `try?` anti-pattern).
+    private func performLocalDBWrite(messageID id: String, _ write: @escaping (MailDatabase) async throws -> Void) {
+        guard let db = localStore.database else { return }
+        Task {
+            do {
+                try await write(db)
+            } catch {
+                await recordMutationFailure(accountID: accountID(fromMessageID: id), error: "Local write failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func accountID(fromMessageID id: String) -> String {
+        id.split(separator: ":").first.map(String.init) ?? ""
+    }
+
+    /// Queues a mutation for IMAP propagation and kicks the drain pass.
+    private func enqueueServerMutation(messageID id: String, kind: PendingServerMutationRecord.Kind) {
+        guard let db = localStore.database else { return }
+        let accountID = accountID(fromMessageID: id)
+        Task {
+            do {
+                try await db.enqueuePendingServerMutation(PendingServerMutationRecord(
+                    accountID: accountID,
+                    messageID: id,
+                    providerUID: providerUID(fromMessageID: id),
+                    kind: kind
+                ))
+                await refreshMutationHealth(accountID: accountID)
+                await propagatePendingMutations(for: accountID)
+            } catch {
+                await recordMutationFailure(accountID: accountID, error: "Could not queue server update: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func recordMutationFailure(accountID: String, error: String) {
+        guard !accountID.isEmpty else { return }
+        var state = syncStates[accountID] ?? AccountSyncState()
+        state.lastMutationError = error
+        syncStates[accountID] = state
+    }
+
+    private func refreshMutationHealth(accountID: String) async {
+        guard let db = localStore.database else { return }
+        do {
+            let pending = try await db.countPendingServerMutations(accountID: accountID)
+            var state = syncStates[accountID] ?? AccountSyncState()
+            state.pendingServerMutations = pending
+            if pending == 0 { state.lastMutationError = nil }
+            syncStates[accountID] = state
+        } catch {
+            await recordMutationFailure(accountID: accountID, error: "Mutation queue read failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Drains the durable spool toward the IMAP server (INB-07).
+    /// Local state is already applied; this is the convergence pass. Failures
+    /// stay queued with an incremented attempt count and surface through the
+    /// account's sync state — nothing is silently dropped.
+    func propagatePendingMutations(for accountID: String) async {
+        guard let db = localStore.database,
+              let account = accounts.first(where: { $0.id == accountID }),
+              account.provider != .outlook else { return }
+        do {
+            let queue = try await db.fetchPendingServerMutations(accountID: accountID)
+            guard !queue.isEmpty else {
+                await refreshMutationHealth(accountID: accountID)
+                return
+            }
+            let plan = ServerMutationPlanner.plan(for: queue)
+            for supersededID in plan.supersededRecordIDs {
+                try await db.dequeuePendingServerMutation(id: supersededID)
+            }
+            guard !plan.operations.isEmpty else {
+                await refreshMutationHealth(accountID: accountID)
+                return
+            }
+            let password = try CredentialVault.read(account.credentialKey)
+            let server = try await openInbox(account, secret: password)
+            // Mutations originate in the inbox list in this phase; the
+            // selected mailbox is the source for moves.
+            _ = try await server.selectMailbox("INBOX")
+            let archiveName = try await db.findFolder(accountID: accountID, role: .archive)?.providerID
+            let trashName = try await db.findFolder(accountID: accountID, role: .trash)?.providerID
+
+            for operation in plan.operations {
+                do {
+                    try await Self.executeOnServer(operation, server: server, archiveName: archiveName, trashName: trashName)
+                    try await db.dequeuePendingServerMutation(id: operation.recordID)
+                } catch {
+                    try await db.recordPendingServerMutationFailure(id: operation.recordID, error: error.localizedDescription)
+                    await recordMutationFailure(accountID: accountID, error: "Server update pending: \(error.localizedDescription)")
+                }
+            }
+            try? await server.disconnect()
+            await refreshMutationHealth(accountID: accountID)
+        } catch {
+            await recordMutationFailure(accountID: accountID, error: "Server update pending: \(error.localizedDescription)")
+            await refreshMutationHealth(accountID: accountID)
+        }
+    }
+
+    private static func executeOnServer(
+        _ operation: ServerMutationPlanner.Operation,
+        server: IMAPServer,
+        archiveName: String?,
+        trashName: String?
+    ) async throws {
+        guard let uid = operation.providerUID else {
+            throw LinkMailError.message("The message has no IMAP identifier yet; it will sync after the next refresh.")
+        }
+        let target = MessageIdentifierSet<UID>(UID(uid))
+        switch operation.kind {
+        case .markFlagged:
+            try await server.store(flags: [.flagged], on: target, operation: .add)
+        case .markUnflagged:
+            try await server.store(flags: [.flagged], on: target, operation: .remove)
+        case .markRead:
+            try await server.store(flags: [.seen], on: target, operation: .add)
+        case .markUnread:
+            try await server.store(flags: [.seen], on: target, operation: .remove)
+        case .moveToArchive:
+            guard let archiveName else { throw LinkMailError.message("No archive mailbox is configured for this account.") }
+            try await server.move(message: UID(uid), to: archiveName)
+        case .moveToTrash:
+            guard let trashName else { throw LinkMailError.message("No trash mailbox is configured for this account.") }
+            try await server.move(message: UID(uid), to: trashName)
+        case .moveToInbox:
+            try await server.move(message: UID(uid), to: "INBOX")
+        }
     }
 
     func setArchived(_ id: String, archived: Bool) {
         if archived { archivedIDs.insert(id) } else { archivedIDs.remove(id) }
         defaults.set(Array(archivedIDs), forKey: "linkedArchivedIDs")
-        Task {
-            guard let db = localStore.database,
-                  let accountID = id.split(separator: ":").first.map(String.init),
-                  let inbox = try? await db.findFolder(accountID: accountID, role: .inbox),
-                  let archive = try? await db.findFolder(accountID: accountID, role: .archive) else { return }
+        performLocalDBWrite(messageID: id) { db in
+            guard let accountID = id.split(separator: ":").first.map(String.init),
+                  let inbox = try await db.findFolder(accountID: accountID, role: .inbox),
+                  let archive = try await db.findFolder(accountID: accountID, role: .archive) else { return }
             if archived {
-                try? await db.moveThread(id, fromFolderID: inbox.id, toFolderID: archive.id)
+                try await db.moveThread(id, fromFolderID: inbox.id, toFolderID: archive.id)
             } else {
-                try? await db.moveThread(id, fromFolderID: archive.id, toFolderID: inbox.id)
+                try await db.moveThread(id, fromFolderID: archive.id, toFolderID: inbox.id)
             }
         }
+        enqueueServerMutation(messageID: id, kind: archived ? .moveToArchive : .moveToInbox)
     }
 
     func setTrashed(_ id: String, trashed: Bool) {
         if trashed { trashedIDs.insert(id) } else { trashedIDs.remove(id) }
         defaults.set(Array(trashedIDs), forKey: "linkedTrashedIDs")
-        Task {
-            guard let db = localStore.database,
-                  let accountID = id.split(separator: ":").first.map(String.init),
-                  let inbox = try? await db.findFolder(accountID: accountID, role: .inbox),
-                  let trash = try? await db.findFolder(accountID: accountID, role: .trash) else { return }
+        performLocalDBWrite(messageID: id) { db in
+            guard let accountID = id.split(separator: ":").first.map(String.init),
+                  let inbox = try await db.findFolder(accountID: accountID, role: .inbox),
+                  let trash = try await db.findFolder(accountID: accountID, role: .trash) else { return }
             if trashed {
-                try? await db.moveThread(id, fromFolderID: inbox.id, toFolderID: trash.id)
+                try await db.moveThread(id, fromFolderID: inbox.id, toFolderID: trash.id)
             } else {
-                try? await db.moveThread(id, fromFolderID: trash.id, toFolderID: inbox.id)
+                try await db.moveThread(id, fromFolderID: trash.id, toFolderID: inbox.id)
             }
         }
+        enqueueServerMutation(messageID: id, kind: trashed ? .moveToTrash : .moveToInbox)
     }
 
     private var pendingPersistTasks: [String: Task<Void, Never>] = [:]
@@ -367,8 +521,18 @@ final class LinkedAccounts {
             guard let db = localStore.database,
                   let accountID = id.split(separator: ":").first.map(String.init) else { return }
             let status = date == nil ? "canceled" : "active"
-            try? await db.upsertSnooze(SnoozeRecord(id: "snooze-\(id)", threadID: id, accountID: accountID, wakeAt: date ?? .now, status: status))
+            do {
+                try await db.upsertSnooze(SnoozeRecord(id: "snooze-\(id)", threadID: id, accountID: accountID, wakeAt: date ?? .now, status: status))
+            } catch {
+                recordOutboxIssue("Snooze change failed: \(error.localizedDescription)")
+            }
         }
+    }
+
+    /// Releases the in-session snooze hide for a thread the reconciler has
+    /// fulfilled in the DB — the thread reappears without a reload.
+    func clearSnooze(threadID: String) {
+        snoozedUntil.removeValue(forKey: threadID)
     }
 
     func setFlagged(_ id: String, flagged: Bool) {
@@ -378,7 +542,10 @@ final class LinkedAccounts {
         } else if let data = try? JSONEncoder().encode(localFlagOverrides) {
             defaults.set(data, forKey: "linkedFlagOverrides")
         }
-        Task { try? await localStore.database?.setThreadFlagged(threadID: id, flagged: flagged) }
+        performLocalDBWrite(messageID: id) { db in
+            try await db.setThreadFlagged(threadID: id, flagged: flagged)
+        }
+        enqueueServerMutation(messageID: id, kind: flagged ? .markFlagged : .markUnflagged)
     }
 
     func setUnread(_ id: String, unread: Bool) {
@@ -388,7 +555,10 @@ final class LinkedAccounts {
         } else if let data = try? JSONEncoder().encode(localReadOverrides) {
             defaults.set(data, forKey: "linkedReadOverrides")
         }
-        Task { try? await localStore.database?.setThreadUnread(threadID: id, unread: unread) }
+        performLocalDBWrite(messageID: id) { db in
+            try await db.setThreadUnread(threadID: id, unread: unread)
+        }
+        enqueueServerMutation(messageID: id, kind: unread ? .markUnread : .markRead)
     }
 
     func isFlagged(_ envelope: InboxEnvelope) -> Bool {
@@ -401,8 +571,75 @@ final class LinkedAccounts {
 
     func isHiddenFromInbox(_ id: String, now: Date = .now) -> Bool {
         if archivedIDs.contains(id) || trashedIDs.contains(id) { return true }
+        if mutedThreadIDs.contains(id) { return true }
         if let wake = snoozedUntil[id], wake > now { return true }
         return false
+    }
+
+    // MARK: - Outbox & Undo-Send (CMP-09, CMP-10, SCH-01/02)
+
+    /// Last outbox/dispatch problem, surfaced for the UI (no silent swallowing).
+    private(set) var outboxIssue: String?
+
+    func recordOutboxIssue(_ message: String) {
+        outboxIssue = message
+    }
+
+    /// Configurable undo-send window in seconds (SCH-01); 0 sends immediately.
+    var undoSendDelay: TimeInterval {
+        get { defaults.double(forKey: "undoSendDelay") }
+        set { defaults.set(newValue, forKey: "undoSendDelay") }
+    }
+
+    /// Routes a draft through the durable outbox instead of sending inline:
+    /// future `queuedFor` dates become `.scheduled`, an undo window becomes
+    /// `.undoWindow`, otherwise the job is `.queued` for the next dispatch
+    /// pass. The dispatcher owns the queued→sending→sent/failed pipeline.
+    func enqueueSend(_ draft: MailDraft) async {
+        guard let db = localStore.database else { return }
+        let payload = (try? JSONEncoder().encode(draft)).flatMap { String(data: $0, encoding: .utf8) }
+        guard let payload else {
+            recordOutboxIssue("Could not serialize the queued message.")
+            return
+        }
+        var job = OutboxJobRecord(
+            draftID: draft.id.uuidString,
+            accountID: draft.account,
+            payloadSnapshotJSON: payload,
+            payloadHash: String(payload.hashValue),
+            status: .queued
+        )
+        if let queuedFor = draft.queuedFor, queuedFor > .now {
+            job.status = .scheduled
+            job.scheduledAt = queuedFor
+        } else if undoSendDelay > 0 {
+            job.status = .undoWindow
+            job.undoUntil = .now.addingTimeInterval(undoSendDelay)
+        }
+        do {
+            try await db.upsertOutboxJob(job)
+        } catch {
+            recordOutboxIssue("Could not queue the message: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Mute (INB-08)
+
+    /// Session mirror of the DB mute flag so the inbox hides muted threads
+    /// immediately, matching the snapshot filter's `is_muted = 0`.
+    private(set) var mutedThreadIDs: Set<String> = []
+
+    func setMuted(_ id: String, muted: Bool) {
+        if muted { mutedThreadIDs.insert(id) } else { mutedThreadIDs.remove(id) }
+        guard let db = localStore.database,
+              let accountID = id.split(separator: ":").first.map(String.init) else { return }
+        Task {
+            do {
+                try await db.setThreadMuted(threadID: id, accountID: accountID, muted: muted)
+            } catch {
+                recordOutboxIssue("Mute change failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     func performOneClickUnsubscribe(_ url: URL) async throws {
@@ -454,6 +691,18 @@ final class LinkedAccounts {
                 flagOverrides: initialFlags,
                 readOverrides: initialReads
             )
+            // Hydrate session mirrors from durable state so mute survives
+            // relaunch and the reconciler can release snoozes set before
+            // this launch.
+            do {
+                guard let db = localStore.database else {
+                    throw LinkMailError.message("The local mail database is unavailable.")
+                }
+                let muted = try await db.fetchMutedThreadIDs()
+                mutedThreadIDs = Set(muted)
+            } catch {
+                recordOutboxIssue("Mute hydration failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -585,6 +834,9 @@ final class LinkedAccounts {
     ) async throws {
         syncStates[account.id] = AccountSyncState(phase: .counting, totalCount: 0, downloadedCount: 0)
         do {
+            // Reconcile first: any locally-applied mutation that has not yet
+            // reached the server retries at the start of every sync (INB-07).
+            await propagatePendingMutations(for: account.id)
             if account.provider == .outlook {
                 try await syncOutlookProgressively(account, batchSize: batchSize, onBatch: onBatch)
                 return
@@ -717,7 +969,7 @@ final class LinkedAccounts {
         throw LinkMailError.message("This message is no longer available in INBOX.")
     }
 
-    private func extractIMAPHeadersAndAddresses(from info: MessageInfo) -> (rawHeaders: [MailCore.HeaderField], to: String, cc: String, replyAddress: String, hasListHeader: Bool) {
+    private func extractIMAPHeadersAndAddresses(from info: MessageInfo) -> (rawHeaders: [MailCore.HeaderField], to: String, cc: String, replyAddress: String, hasListHeader: Bool, threadHeaders: ThreadHeaderScanner.ThreadHeaders) {
         var rawHeaders: [MailCore.HeaderField] = []
         if let ordered = info.additionalHeaderFields, !ordered.isEmpty {
             rawHeaders = ordered.map { MailCore.HeaderField(name: $0.name, value: $0.value) }
@@ -735,7 +987,14 @@ final class LinkedAccounts {
         let ccAddresses = info.ccAddresses.mailboxes.map(\.address).joined(separator: ", ")
         let replyAddress = (info.replyToAddresses.isEmpty ? info.fromAddresses : info.replyToAddresses).mailboxes.map(\.address).joined(separator: ", ")
         let hasListHeader = rawHeaders.contains { ["list-id", "list-unsubscribe"].contains($0.name.lowercased()) }
-        return (rawHeaders, toAddresses, ccAddresses, replyAddress, hasListHeader)
+        // Prefer the typed ENVELOPE fields; fall back to scanning the raw list.
+        let scanned = ThreadHeaderScanner.scan(rawHeaders)
+        let threadHeaders = ThreadHeaderScanner.ThreadHeaders(
+            messageID: info.messageId.map { ThreadHeaderScanner.sanitizeID("\($0)") } ?? scanned.messageID,
+            inReplyTo: info.inReplyTo.map { ThreadHeaderScanner.sanitizeID("\($0)") } ?? scanned.inReplyTo,
+            references: info.references.map { $0.map { ThreadHeaderScanner.sanitizeID("\($0)") } } ?? scanned.references
+        )
+        return (rawHeaders, toAddresses, ccAddresses, replyAddress, hasListHeader, threadHeaders)
     }
 
     private func buildMinimalIMAPEnvelope(
@@ -764,7 +1023,10 @@ final class LinkedAccounts {
             rawHeaders: meta.rawHeaders,
             hasFullBody: false,
             providerUID: uid.value,
-            sequenceNumber: info.sequenceNumber.value
+            sequenceNumber: info.sequenceNumber.value,
+            internetMessageID: meta.threadHeaders.messageID,
+            inReplyTo: meta.threadHeaders.inReplyTo,
+            references: meta.threadHeaders.references
         )
     }
 
@@ -822,7 +1084,10 @@ final class LinkedAccounts {
             rawHeaders: meta.rawHeaders,
             hasFullBody: true,
             providerUID: uid.value,
-            sequenceNumber: info.sequenceNumber.value
+            sequenceNumber: info.sequenceNumber.value,
+            internetMessageID: meta.threadHeaders.messageID,
+            inReplyTo: meta.threadHeaders.inReplyTo,
+            references: meta.threadHeaders.references
         )
     }
 
@@ -1052,6 +1317,7 @@ final class LinkedAccounts {
         let rawHeaders = (message.internetMessageHeaders ?? []).map {
             MailCore.HeaderField(name: $0.name, value: $0.value ?? "")
         }
+        let threadHeaders = ThreadHeaderScanner.scan(rawHeaders)
         return InboxEnvelope(accountID: account.id, flagged: message.flag?.flagStatus == "flagged",
                              subscription: rawHeaders.contains { ["list-id", "list-unsubscribe"].contains($0.name.lowercased()) } || (rawContent ?? "").localizedCaseInsensitiveContains("unsubscribe"),
                              id: "\(account.id):\(message.id)", subject: message.subject ?? "(No subject)",
@@ -1064,7 +1330,10 @@ final class LinkedAccounts {
                              inlineImages: inlineImages,
                              attachments: attachments,
                              rawHeaders: rawHeaders,
-                             hasFullBody: includeBody)
+                             hasFullBody: includeBody,
+                             internetMessageID: threadHeaders.messageID,
+                             inReplyTo: threadHeaders.inReplyTo,
+                             references: threadHeaders.references)
     }
 
     private func persist() {
