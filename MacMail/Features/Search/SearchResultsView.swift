@@ -206,7 +206,7 @@ struct HighlightedSearchRow: View {
                     .foregroundStyle(.secondary)
             }
             Text(match.message.subject).lineLimit(1)
-            highlightedSnippet
+            Text(highlightedSnippet)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

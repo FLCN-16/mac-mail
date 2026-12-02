@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 struct FolderManagementView: View {
     /// `.eml` files: the system email-message UTI. There is no `UTType.email`
     /// constant, so declare the imported UTI explicitly.
-    private let emlType = UTType(importedAs: "com.apple.mail.email-message") ?? UTType.data
+    private let emlType = UTType(importedAs: "com.apple.mail.email-message")
     @Environment(LinkedAccounts.self) private var linked
     @Environment(LocalMailStore.self) private var store
 
