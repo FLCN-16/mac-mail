@@ -21,11 +21,20 @@ public enum AppPreferenceKey {
         public var undoSendDelaySeconds: Double
         public var autoCheckForNewMail: Bool
         public var groupByDate: Bool
+        /// Raw value of `KeyboardShortcutPreset` (MailCore). Optional so older
+        /// persisted JSON decodes as the default preset.
+        public var shortcutPreset: String?
 
-        public init(undoSendDelaySeconds: Double = 0, autoCheckForNewMail: Bool = true, groupByDate: Bool = true) {
+        public init(
+            undoSendDelaySeconds: Double = 0,
+            autoCheckForNewMail: Bool = true,
+            groupByDate: Bool = true,
+            shortcutPreset: String? = nil
+        ) {
             self.undoSendDelaySeconds = undoSendDelaySeconds
             self.autoCheckForNewMail = autoCheckForNewMail
             self.groupByDate = groupByDate
+            self.shortcutPreset = shortcutPreset
         }
     }
 

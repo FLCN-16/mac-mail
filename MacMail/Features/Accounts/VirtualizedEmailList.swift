@@ -951,21 +951,25 @@ private final class EmailRowCellView: NSTableCellView {
         hoverPill.isHidden = true
         addSubview(hoverPill)
 
-        configureHoverButton(hoverFlagButton, image: Self.flagOutlineSymbol, action: #selector(handleToggleFlag))
-        configureHoverButton(hoverArchiveButton, image: Self.archiveSymbol, action: #selector(handleArchive))
-        configureHoverButton(hoverTrashButton, image: Self.trashSymbol, action: #selector(handleTrash))
+        configureHoverButton(hoverFlagButton, image: Self.flagOutlineSymbol, action: #selector(handleToggleFlag), title: "Flag")
+        configureHoverButton(hoverArchiveButton, image: Self.archiveSymbol, action: #selector(handleArchive), title: "Archive")
+        configureHoverButton(hoverTrashButton, image: Self.trashSymbol, action: #selector(handleTrash), title: "Trash")
         hoverPill.addSubview(hoverFlagButton)
         hoverPill.addSubview(hoverArchiveButton)
         hoverPill.addSubview(hoverTrashButton)
     }
 
-    private func configureHoverButton(_ button: NSButton, image: NSImage?, action: Selector) {
+    private func configureHoverButton(_ button: NSButton, image: NSImage?, action: Selector, title: String) {
         button.bezelStyle = .regularSquare
         button.isBordered = false
         button.image = image
         button.imageScaling = .scaleProportionallyDown
         button.target = self
         button.action = action
+        // UX-05: VoiceOver needs a name; the image alone is unlabeled.
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.setAccessibilityLabel(title)
     }
 
     override func prepareForReuse() {
@@ -1047,6 +1051,11 @@ private final class EmailRowCellView: NSTableCellView {
         avatarLoadTask = nil
         avatarInitials.stringValue = item.presentation.senderInitials
         unreadDot.isHidden = !item.isUnread
+        // UX-05: expose the whole row to VoiceOver as one readable element.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(item.presentation.senderAddress). \(item.subject).\(item.isUnread ? " Unread." : "")")
+        setAccessibilityAddTraits(isSelected ? [.isSelected] : [])
 
         let effectiveAvatarSource = item.presentation.avatarSource
             ?? LocalMailStore.shared.senderRecord(for: item.presentation.senderAddress, accountID: item.accountID)?.resolvedAvatarSource

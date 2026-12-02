@@ -16,6 +16,9 @@ struct MacMailApp: App {
     @State private var rules: RulesStore
     @State private var followUps: FollowUpCoordinator
     @State private var governance: AgentGovernanceStore
+    @State private var deepLinkRouter: DeepLinkRouter
+    @State private var notifications: NotificationCoordinator
+    @State private var badges: UnreadBadgeController
     @Environment(\.openWindow) private var openWindow
 
     init() {
@@ -28,10 +31,16 @@ struct MacMailApp: App {
         _rules = State(initialValue: RulesStore(linked: linked))
         _followUps = State(initialValue: FollowUpCoordinator(linked: linked))
         _governance = State(initialValue: AgentGovernanceStore(linked: linked))
+        let router = DeepLinkRouter()
+        let notifications = NotificationCoordinator(deepLinkRouter: router)
+        _deepLinkRouter = State(initialValue: router)
+        _notifications = State(initialValue: notifications)
+        _badges = State(initialValue: UnreadBadgeController())
+        outbox.notificationCoordinator = notifications
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("MacMail", id: "main") {
             InboxView()
                 .environment(store)
                 .environment(linked)
@@ -44,12 +53,33 @@ struct MacMailApp: App {
                 .environment(rules)
                 .environment(followUps)
                 .environment(governance)
+                .environment(deepLinkRouter)
+                .environment(badges)
+                .onOpenURL { url in
+                    guard let link = MacMailDeepLink.parse(url) else { return }
+                    switch link {
+                    case .settings:
+                        openWindow(id: "settings")
+                    case .compose(let accountID):
+                        if let sender = accountID ?? linked.accounts.first?.id,
+                           let id = store.newMessage(account: sender) {
+                            openWindow(id: "compose", value: id)
+                        }
+                    case .thread:
+                        deepLinkRouter.route(link)
+                    }
+                }
                 .task {
                     outbox.start()
                     rules.startObservingIngest()
                     followUps.startObservingIngest()
+                    badges.start()
+                    notifications.requestAuthorizationIfNeeded()
                 }
-                .onDisappear { outbox.stop() }
+                .onDisappear {
+                    outbox.stop()
+                    badges.stop()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 680)
@@ -59,7 +89,9 @@ struct MacMailApp: App {
                     if let sender = linkedSenderID ?? linked.accounts.first?.id, let id = store.newMessage(account: sender) {
                         openWindow(id: "compose", value: id)
                     }
-                }.keyboardShortcut("n").disabled(linked.accounts.isEmpty)
+                }
+                .keyboardShortcut(newMessageShortcut)
+                .disabled(linked.accounts.isEmpty)
             }
             CommandGroup(after: .appSettings) {
                 Button("MacMail Settings…") {
@@ -91,9 +123,26 @@ struct MacMailApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 760, height: 560)
+
+        MenuBarExtra("MacMail", systemImage: "tray.fill") {
+            MailMenuBarContent()
+                .environment(linked)
+                .environment(store)
+                .environment(badges)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
 extension FocusedValues {
     @Entry var linkedSenderID: String?
+}
+
+extension MacMailApp {
+    /// The New Message binding resolved from the user's keyboard preset (UX-02).
+    var newMessageShortcut: KeyEquivalent {
+        let preset = KeyboardShortcutPreset(rawValue: settings.general.shortcutPreset ?? "") ?? .default()
+        let binding = preset.bindings.first { $0.action == .newMessage }
+        return KeyEquivalent(Character(binding?.key ?? "n"))
+    }
 }

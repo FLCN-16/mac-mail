@@ -24,6 +24,8 @@ final class OutboxDispatcher {
     private var isDispatching = false
     private let linked: LinkedAccounts
     private let composeStore: ComposeStore
+    /// Set by the app entry; posts failed-send notifications (SYS-02).
+    weak var notificationCoordinator: NotificationCoordinator?
 
     init(linked: LinkedAccounts, composeStore: ComposeStore) {
         self.linked = linked
@@ -113,6 +115,10 @@ final class OutboxDispatcher {
             failed.updatedAt = now()
             try? await db.upsertOutboxJob(failed)
             linked.recordOutboxIssue("Outbox send failed: \(error.localizedDescription)")
+            // SYS-02: a failed scheduled send must be visible even when the
+            // app window is closed.
+            let subject = (try? decodeDraft(failed))?.subject ?? "Message"
+            notificationCoordinator?.postSendFailure(subject: subject)
         }
     }
 

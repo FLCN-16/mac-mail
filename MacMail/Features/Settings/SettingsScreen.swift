@@ -17,7 +17,7 @@ struct SettingsScreen: View {
     @State private var selectedPane: Pane = .accounts
 
     enum Pane: String, CaseIterable, Identifiable {
-        case accounts, viewing, composing, signatures, templates, aliases, smartTabs, rules, agentGovernance, appearance, privacy
+        case accounts, viewing, composing, signatures, templates, aliases, smartTabs, rules, agentGovernance, appearance, shortcuts, privacy
         var id: Self { self }
 
         var title: String {
@@ -32,6 +32,7 @@ struct SettingsScreen: View {
             case .rules: "Rules"
             case .agentGovernance: "Agents"
             case .appearance: "Appearance"
+            case .shortcuts: "Shortcuts"
             case .privacy: "Privacy"
             }
         }
@@ -48,6 +49,7 @@ struct SettingsScreen: View {
             case .rules: "wand.and.stars"
             case .agentGovernance: "app.badge.checkmark"
             case .appearance: "paintbrush"
+            case .shortcuts: "keyboard"
             case .privacy: "hand.raised"
             }
         }
@@ -88,7 +90,8 @@ struct SettingsScreen: View {
         case .rules: return matches("rules") || matches("automation") || matches("flag") || matches("organize")
         case .agentGovernance: return matches("agent") || matches("grant") || matches("approval") || matches("mcp") || matches("activity")
         case .appearance: return matches("appearance") || matches("density")
-        case .privacy: return matches("privacy") || matches("remote content") || matches("suspicious")
+        case .shortcuts: return matches("shortcut") || matches("keyboard") || matches("preset")
+        case .privacy: return matches("privacy") || matches("outbound") || matches("dashboard") || matches("remote content") || matches("suspicious")
         }
     }
 
@@ -109,6 +112,7 @@ struct SettingsScreen: View {
         case .rules: RulesSettingsView()
         case .agentGovernance: AgentGovernanceView()
         case .appearance: AppearancePane()
+        case .shortcuts: ShortcutsPane()
         case .privacy: PrivacyPane()
         }
     }
@@ -381,8 +385,42 @@ private struct PrivacyPane: View {
                 get: { settings.privacy.showOutboundPathsDashboard },
                 set: { settings.setPrivacy(settings.privacy.withOutboundDashboard($0)) }
             ))
+            // SEC-09: every category of outbound request in one place.
+            Section("Outbound data paths") {
+                PrivacyDashboardView()
+            }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Keyboard shortcut presets (UX-02)
+
+private struct ShortcutsPane: View {
+    @Environment(AppSettingsStore.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Picker("Preset", selection: Binding(
+                get: { settings.general.shortcutPreset ?? KeyboardShortcutPreset.default().rawValue },
+                set: { settings.setGeneral(settings.general.withShortcutPreset($0)) }
+            )) {
+                ForEach(KeyboardShortcutPreset.allCases, id: \.self) { preset in
+                    Text(preset.displayName).tag(preset.rawValue)
+                }
+            }
+            Section("Bindings") {
+                ForEach(currentPreset.bindings) { binding in
+                    LabeledContent(binding.action.label, value: binding.displayKeys)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var currentPreset: KeyboardShortcutPreset {
+        KeyboardShortcutPreset(rawValue: settings.general.shortcutPreset ?? "") ?? .default()
     }
 }
 
@@ -503,6 +541,7 @@ private struct SmartTabsPane: View {
 extension AppPreferenceKey.GeneralSettings {
     func withUndoSendDelay(_ seconds: Double) -> Self { var copy = self; copy.undoSendDelaySeconds = seconds; return copy }
     func withAutoCheck(_ value: Bool) -> Self { var copy = self; copy.autoCheckForNewMail = value; return copy }
+    func withShortcutPreset(_ rawValue: String?) -> Self { var copy = self; copy.shortcutPreset = rawValue; return copy }
 }
 
 extension AppPreferenceKey.AppearanceSettings {

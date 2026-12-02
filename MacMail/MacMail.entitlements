@@ -2,7 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <!-- SEC-08: App Sandbox on for the app target. -->
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- SYS-01: shared container for the mail database + master key, read by MailWidgets. -->
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.com.example.macmail</string>
+    </array>
+    <!-- ENABLE_USER_SELECTED_FILES = readwrite is set in the build settings;
+         file-picker access is declared there. -->
 </dict>
 </plist>
