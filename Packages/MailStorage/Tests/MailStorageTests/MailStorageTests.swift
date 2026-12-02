@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+@preconcurrency import Crypto
+#endif
 import Foundation
 import MailCore
 import SQLite3
@@ -653,6 +657,7 @@ struct MailStorageTests {
     /// expectation must be flipped deliberately at that point.
     @Test("defaultContainerURL without an app group falls back to the calling process's Application Support")
     func testDefaultContainerURLFallsBackToProcessLocalApplicationSupport() throws {
+        #if canImport(Darwin)
         let url = MailDatabase.defaultContainerURL()
         let standardURL = URL.applicationSupportDirectory
             .appending(path: "MacMail", directoryHint: .isDirectory)
@@ -661,5 +666,10 @@ struct MailStorageTests {
         // is supplied; the no-argument call used by the widget must never
         // produce a group path.
         #expect(!url.path(percentEncoded: false).contains("Shared/AppGroup"))
+        #else
+        // Non-Darwin (local test runs only): pins the XDG-style fallback.
+        let url = MailDatabase.defaultContainerURL()
+        #expect(url.path.hasSuffix("MacMail"))
+        #endif
     }
 }

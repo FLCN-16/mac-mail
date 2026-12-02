@@ -1,6 +1,8 @@
 import CoreFoundation
 import Foundation
+#if canImport(os)
 import os
+#endif
 
 /// Parsed representation of an RFC 5322 / MIME message produced by `MIMEParser`.
 public struct ParsedMIMEMessage: Equatable, Sendable {
@@ -275,7 +277,7 @@ public enum MIMEParser {
         ("dkim", try! NSRegularExpression(pattern: #"\bdkim=([a-zA-Z0-9_-]+)"#, options: .caseInsensitive)),
         ("dmarc", try! NSRegularExpression(pattern: #"\bdmarc=([a-zA-Z0-9_-]+)"#, options: .caseInsensitive))
     ]
-    private static let rfc2822FormatterLock = OSAllocatedUnfairLock(initialState: {
+    private static let rfc2822FormatterLock = MailLock(initialState: {
         let formats = [
             "EEE, d MMM yyyy HH:mm:ss Z",
             "EEE, dd MMM yyyy HH:mm:ss Z",
@@ -326,6 +328,7 @@ public enum MIMEParser {
     }
 
     public static func decodeString(_ data: Data, charset: String) -> String {
+        #if canImport(Darwin)
         let cfEnc = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
         if cfEnc != kCFStringEncodingInvalidId {
             let nsEnc = CFStringConvertEncodingToNSStringEncoding(cfEnc)
@@ -333,6 +336,7 @@ public enum MIMEParser {
                 return decoded
             }
         }
+        #endif
         return String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .isoLatin1)
             ?? String(decoding: data, as: UTF8.self)
