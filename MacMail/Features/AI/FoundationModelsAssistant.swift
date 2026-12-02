@@ -1,5 +1,6 @@
 import FoundationModels
 import MailCore
+import Observation
 
 /// `MailAssistant` backed by Apple's on-device Foundation Models (AI-*).
 /// Mailbox content never leaves the device: every request goes to
