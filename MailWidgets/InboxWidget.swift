@@ -90,7 +90,7 @@ struct InboxWidgetEntryView: View {
                     ForEach(entry.unreadByAccount.sorted(by: { $0.key < $1.key }), id: \.key) { account, count in
                         HStack(spacing: 3) {
                             Circle()
-                                .fill(.accent)
+                                .fill(Color.accentColor)
                                 .frame(width: 5, height: 5)
                             Text("\(account): \(count)")
                                 .font(.caption2)
