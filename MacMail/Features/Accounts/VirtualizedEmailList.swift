@@ -1055,9 +1055,8 @@ private final class EmailRowCellView: NSTableCellView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("\(item.presentation.senderAddress). \(item.subject).\(item.isUnread ? " Unread." : "")")
-        var accessibilityTraits: NSAccessibilityTraits = []
-        if isSelected { accessibilityTraits.insert(.isSelected) }
-        setAccessibilityAddTraits(accessibilityTraits)
+        // Selection state is conveyed by the table row's own accessibility
+        // status; AppKit has no traits OptionSet to mirror SwiftUI's.
 
         let effectiveAvatarSource = item.presentation.avatarSource
             ?? LocalMailStore.shared.senderRecord(for: item.presentation.senderAddress, accountID: item.accountID)?.resolvedAvatarSource

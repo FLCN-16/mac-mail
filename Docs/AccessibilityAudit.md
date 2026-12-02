@@ -18,7 +18,7 @@ construction; only image-only controls are listed here.
 | Surface | Element | Status |
 |---|---|---|
 | Shared state component (`FeatureStateView`) | Loading indicator, retry button | Fixed — explicit `accessibilityLabel` on the spinner ("Loading") and retry button; decorative icons marked `accessibilityHidden` |
-| Message list rows (`VirtualizedEmailList`) | Row card | Fixed — each row exposes one combined element (sender, subject, read state) with the selected trait |
+| Message list rows (`VirtualizedEmailList`) | Row card | Fixed — each row exposes one combined element (sender, subject, read state); selection is conveyed by the table row's own accessibility status |
 | Message list rows | Hover flag/archive/trash buttons (`NSButton`) | Fixed — `setAccessibilityElement/Role/Label` ("Flag", "Archive", "Trash"); image-only buttons were previously unlabeled |
 | Viewer | Inline suspicious-links banner | Fixed — label carries the finding count and reason; expand affordance has a hint; finding rows combined into single elements |
 | Settings | Shortcuts pane | Accessible by construction — all controls are labeled `Picker`/`LabeledContent` rows |
