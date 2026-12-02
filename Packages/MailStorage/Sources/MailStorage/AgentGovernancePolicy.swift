@@ -43,15 +43,22 @@ public enum AgentGovernancePolicy {
     ]
 
     /// Draft CRUD — the "draft" scope (part of every default grant).
+    /// `send_draft` is draft-scoped but approval-tier: `decide` escalates it
+    /// to the GUI approval prompt after the scope check passes.
     public static let draftScopeTools: Set<String> = [
-        "create_draft", "update_draft", "delete_draft"
+        "create_draft", "update_draft", "delete_draft", "send_draft"
     ]
 
-    /// Reversible mailbox mutations — the "mutate" scope.
+    /// Reversible mailbox mutations — the "mutate" scope. Approval-tier
+    /// tools here (`create_rule`, `delete_rule`, `remove_label`,
+    /// `unsubscribe`, `block_sender`, `create_calendar_event`) still escalate
+    /// through `decide` after the scope check passes.
     public static let mutateScopeTools: Set<String> = [
         "archive", "move_threads", "set_read_state", "set_flag", "add_label",
         "snooze", "mute_thread", "clear_to_reply", "remind_if_no_reply",
-        "create_folder", "mark_done", "undo_action"
+        "create_folder", "mark_done", "undo_action",
+        "create_rule", "delete_rule", "remove_label", "unsubscribe",
+        "block_sender", "create_calendar_event"
     ]
 
     /// Bulk threshold: reversible mutations above this many items escalate

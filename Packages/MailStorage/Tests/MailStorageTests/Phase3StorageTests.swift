@@ -15,6 +15,43 @@ struct Phase3StorageTests {
         try MailDatabase()
     }
 
+    /// Seeds the account/thread/message parents that workflow records
+    /// reference by foreign key; `saveMessagesBatch` creates the thread row.
+    private func seedParents(
+        _ db: MailDatabase,
+        threadID: String,
+        messageID: String,
+        accountID: String = "acc-1"
+    ) async throws {
+        try await db.upsertAccount(AccountRecord(
+            id: accountID, provider: .gmail, displayName: "Test",
+            email: "test@example.test", credentialRef: "kc-test"))
+        try await db.saveMessagesBatch([
+            PersistedMessageBatchItem(
+                message: MessageRecord(
+                    id: messageID,
+                    accountID: accountID,
+                    threadID: threadID,
+                    fromName: "Alice",
+                    fromAddress: "alice@example.test",
+                    subject: "Hello",
+                    snippet: "Body",
+                    hasAttachments: false,
+                    receivedAt: Date(timeIntervalSince1970: 1_796_000_000)
+                ),
+                threadCategory: "primary",
+                folderMemberships: [],
+                attachments: [],
+                inlinePictures: [],
+                senderAvatarURL: nil,
+                senderAvatarMimeType: nil,
+                senderAvatarData: nil,
+                senderAvatarSourceKind: nil,
+                isVerifiedBIMI: false
+            )
+        ])
+    }
+
     private func rule(
         id: String = "r1",
         name: String = "Rule",
@@ -183,6 +220,7 @@ struct Phase3StorageTests {
     @Test("Verdict records give end-to-end idempotence through the database")
     func verdictIdempotence() async throws {
         let db = try makeDatabase()
+        try await seedParents(db, threadID: "t-9", messageID: "msg-9")
         let ruleRecord = rule(id: "rule-e2e", conditions: RulesEngine.ConditionGroup(), actions: [.init(kind: .flag)], version: 3)
         let ruleRecordWithVersion4 = rule(
             id: "rule-e2e",
@@ -276,6 +314,7 @@ struct Phase3StorageTests {
     @Test("Parsed NL dates persist into promise and autopilot records")
     func commitmentPersistence() async throws {
         let db = try makeDatabase()
+        try await seedParents(db, threadID: "t-1", messageID: "m-1")
         let now = Date(timeIntervalSince1970: 1_796_613_600)
         let parse = try #require(CommitmentDateParser.firstDate(
             in: "I'll send the signed PDF by end of week",
@@ -360,6 +399,7 @@ struct Phase3StorageTests {
     @Test("Governance round-trip through the database grants, requests, and audits")
     func governancePersistence() async throws {
         let db = try makeDatabase()
+        try await seedParents(db, threadID: "t-1", messageID: "m-1")
         let theGrant = grant(scopes: ["search", "draft"])
         try await db.upsertAgentGrant(theGrant)
         #expect(try await db.fetchAgentGrants().count == 1)
