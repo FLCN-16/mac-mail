@@ -100,7 +100,7 @@ struct Phase3StorageTests {
     }
 
     @Test("Nested groups combine with all/any semantics")
-    func nestedGroups() {
+    func nestedGroups() throws {
         let attachments = RulesEngine.Condition(field: .hasAttachment, op: .isTrue)
         let invoice = RulesEngine.Condition(field: .subject, op: .contains, value: "invoice")
         let newsletter = RulesEngine.Condition(field: .subject, op: .contains, value: "newsletter")
@@ -113,9 +113,9 @@ struct Phase3StorageTests {
                 RulesEngine.ConditionGroup(mode: .all, conditions: [newsletter])
             ])
 
-        #expect(RulesEngine.matches(tree, context: context(subject: "Invoice", hasAttachment: true)))
-        #expect(RulesEngine.matches(tree, context: context(subject: "Our newsletter", hasAttachment: false)))
-        #expect(!RulesEngine.matches(tree, context: context(subject: "Invoice", hasAttachment: false)))
+        #expect(try RulesEngine.matches(tree, context: context(subject: "Invoice", hasAttachment: true)))
+        #expect(try RulesEngine.matches(tree, context: context(subject: "Our newsletter", hasAttachment: false)))
+        #expect(try !RulesEngine.matches(tree, context: context(subject: "Invoice", hasAttachment: false)))
     }
 
     @Test("Evaluate honors enablement and returns the decoded actions")
