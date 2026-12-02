@@ -30,15 +30,18 @@ public enum SharedDatabaseKeyStore {
     }
 
     /// Injectable variant for tests: `resolveContainer` stands in for the
-    /// app-group container lookup.
+    /// app-group container lookup and `resolveKeychain` for the Keychain
+    /// read, so tests can pin both sources and avoid cross-test races on
+    /// the shared keychain.
     public static func loadOrCreateKey(
         appGroupID: String?,
-        resolveContainer: (String?) -> URL?
+        resolveContainer: (String?) -> URL?,
+        resolveKeychain: () throws -> SymmetricKey? = { try DatabaseKeyManager.readKey() }
     ) throws -> SymmetricKey {
         let container = resolveContainer(appGroupID)
 
         // 1. Migrate a Keychain-held key into the shared container.
-        if let keychainKey = try DatabaseKeyManager.readKey() {
+        if let keychainKey = try resolveKeychain() {
             if let container {
                 // Best-effort mirror: the Keychain copy stays authoritative.
                 try? persist(keychainKey, to: container)

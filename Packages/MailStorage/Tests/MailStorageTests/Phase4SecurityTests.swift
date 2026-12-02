@@ -11,6 +11,7 @@ import Testing
 /// key between app and widget, and the deliberate flip of the Phase 0
 /// characterization test (Docs/SurveyVerification.md finding 3).
 @Suite("Phase 4 — Shared store & key migration")
+@MainActor
 struct Phase4SecurityTests {
 
     private func scratchDir() -> URL {
@@ -101,13 +102,18 @@ struct Phase4SecurityTests {
             DatabaseKeyManager.deleteKey()
         }
 
+        // Pin the keychain source to empty: suites run in parallel and other
+        // tests create manager keys, which would otherwise race this test's
+        // two loadOrCreateKey calls across different sources.
         let first = try SharedDatabaseKeyStore.loadOrCreateKey(
             appGroupID: "test.group",
-            resolveContainer: { _ in container }
+            resolveContainer: { _ in container },
+            resolveKeychain: { nil }
         )
         let second = try SharedDatabaseKeyStore.loadOrCreateKey(
             appGroupID: "test.group",
-            resolveContainer: { _ in container }
+            resolveContainer: { _ in container },
+            resolveKeychain: { nil }
         )
         #expect(first.withUnsafeBytes { Data($0) } == second.withUnsafeBytes { Data($0) })
         #expect(FileManager.default.fileExists(atPath: SharedDatabaseKeyStore.keyURL(in: container).path))
