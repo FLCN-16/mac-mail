@@ -74,16 +74,9 @@ public enum SharedDatabaseKeyStore {
         if let data = try? Data(contentsOf: url), data.count == 32 {
             return SymmetricKey(data: data)
         }
-        var raw = Data(count: 32)
-        raw.withUnsafeMutableBytes { buffer in
-            _ = (0..<32).forEach { offset in
-                buffer.storeBytes(
-                    of: UInt8.random(in: .min ... .max),
-                    toBytes: offset
-                )
-            }
-        }
-        let key = SymmetricKey(data: raw)
+        // SymmetricKey(size:) fills from the system's secure RNG; persisting
+        // the raw bytes keeps the file and the in-memory key identical.
+        let key = SymmetricKey(size: .bits256)
         try persist(key, to: container)
         return key
     }
