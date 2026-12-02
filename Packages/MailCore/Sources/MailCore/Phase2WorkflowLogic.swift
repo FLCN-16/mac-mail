@@ -38,7 +38,13 @@ public enum IdentityResolution {
     }
 
     private static func normalize(_ address: String) -> String {
-        address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Prefer the addr-spec inside angle brackets ("Name <addr@host>").
+        if let start = trimmed.lastIndex(of: "<"), let end = trimmed.firstIndex(of: ">"), start < end {
+            let inner = trimmed[trimmed.index(after: start)..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty { return inner.lowercased() }
+        }
+        return trimmed.lowercased()
     }
 }
 
