@@ -160,8 +160,8 @@ private struct RuleEditorView: View {
                         Text("all conditions").tag(RulesEngine.ConditionGroup.Mode.all)
                         Text("any condition").tag(RulesEngine.ConditionGroup.Mode.any)
                     }
-                    ForEach($conditions) { $condition in
-                        ConditionRow(condition: $condition)
+                    ForEach(conditions.indices, id: \.self) { index in
+                        ConditionRow(condition: $conditions[index])
                     }
                     Button {
                         conditions.append(RulesEngine.Condition(field: .from, op: .contains, value: ""))
