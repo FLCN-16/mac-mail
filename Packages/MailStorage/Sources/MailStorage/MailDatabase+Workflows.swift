@@ -249,6 +249,12 @@ extension MailDatabase {
         )
     }
 
+    /// Removes a signature by id; referenced identities keep their (now
+    /// dangling) signature_id, which reads as "no signature".
+    public func deleteSignature(id: String) throws {
+        try conn.run("DELETE FROM signatures WHERE id = ?;", arguments: [.init(id)])
+    }
+
     public func fetchSignatures(accountID: String? = nil) throws -> [SignatureRecord] {
         if let accountID {
             return try conn.query(
@@ -297,6 +303,11 @@ extension MailDatabase {
                 .init(template.subjectTemplate), .init(template.bodyTemplate), .optional(template.cloudID), .init(template.updatedAt)
             ]
         )
+    }
+
+    /// Removes a template by id.
+    public func deleteTemplate(id: String) throws {
+        try conn.run("DELETE FROM templates WHERE id = ?;", arguments: [.init(id)])
     }
 
     public func fetchTemplates(accountID: String? = nil) throws -> [TemplateRecord] {

@@ -179,10 +179,57 @@ private struct ComposeEditor: View {
     private func addressField(_ label: String, _ text: Binding<String>, _ field: Field) -> some View {
         HStack {
             fieldLabel(label)
-            TextField("Add recipients", text: text).textFieldStyle(.plain)
-                .focused($focusedField, equals: field)
-                .accessibilityLabel(label).help("Separate addresses with commas or semicolons")
+            VStack(alignment: .leading, spacing: 2) {
+                TextField("Add recipients", text: text).textFieldStyle(.plain)
+                    .focused($focusedField, equals: field)
+                    .accessibilityLabel(label).help("Separate addresses with commas or semicolons")
+                    .onChange(of: lastRecipientFragment(in: text.wrappedValue)) { _, fragment in
+                        store.updateSuggestions(for: fragment, accountID: draft.account)
+                    }
+                if !store.addressSuggestions.isEmpty && focusedField == field {
+                    suggestionList(text)
+                }
+            }
         }
+    }
+
+    /// Only the address being typed suggests — completed ones are already valid.
+    private func lastRecipientFragment(in text: String) -> String {
+        text.split(whereSeparator: { $0 == "," || $0 == ";" }).last.map(String.init) ?? text
+    }
+
+    private func suggestionList(_ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(store.addressSuggestions) { suggestion in
+                Button {
+                    text.wrappedValue = completeRecipient(in: text.wrappedValue, with: suggestion)
+                    store.clearSuggestions()
+                } label: {
+                    HStack {
+                        Text(suggestion.displayName?.isEmpty == false ? suggestion.displayName! : suggestion.normalizedAddress)
+                            .font(.callout)
+                        Spacer()
+                        Text(suggestion.normalizedAddress)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, 3)
+                .accessibilityLabel("Use " + suggestion.normalizedAddress)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func completeRecipient(in text: String, with suggestion: AddressRecord) -> String {
+        let separator = text.contains(",") ? ", " : ""
+        let trimmed = text.contains(",")
+            ? text.split(separator: ",").dropLast().map(String.init).joined(separator: ",") + separator
+            : ""
+        let display = suggestion.displayName?.isEmpty == false ? "\(suggestion.displayName!) <\(suggestion.normalizedAddress)>" : suggestion.normalizedAddress
+        return trimmed + display
     }
 
     private var attachmentList: some View {

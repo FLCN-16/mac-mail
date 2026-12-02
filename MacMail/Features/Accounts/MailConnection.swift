@@ -349,7 +349,7 @@ final class LinkedAccounts {
     }
 
     /// Queues a mutation for IMAP propagation and kicks the drain pass.
-    private func enqueueServerMutation(messageID id: String, kind: PendingServerMutationRecord.Kind) {
+    private func enqueueServerMutation(messageID id: String, kind: PendingServerMutationRecord.Kind, providerFolderID: String? = nil) {
         guard let db = localStore.database else { return }
         let accountID = accountID(fromMessageID: id)
         Task {
@@ -358,7 +358,8 @@ final class LinkedAccounts {
                     accountID: accountID,
                     messageID: id,
                     providerUID: providerUID(fromMessageID: id),
-                    kind: kind
+                    kind: kind,
+                    providerFolderID: providerFolderID
                 ))
                 await refreshMutationHealth(accountID: accountID)
                 await propagatePendingMutations(for: accountID)
@@ -462,7 +463,51 @@ final class LinkedAccounts {
             try await server.move(message: UID(uid), to: trashName)
         case .moveToInbox:
             try await server.move(message: UID(uid), to: "INBOX")
+        case .moveToFolder:
+            guard let folderName = operation.providerFolderID, !folderName.isEmpty else {
+                throw LinkMailError.message("The destination mailbox for this move is missing; the move will retry when it is available.")
+            }
+            try await server.move(message: UID(uid), to: folderName)
         }
+    }
+
+    /// Generic move-to-folder (Phase 2.2): updates local memberships
+    /// immediately and enqueues the server mutation for IMAP propagation,
+    /// the same local-first path archive and trash use.
+    func moveToFolder(_ id: String, folder: FolderRecord) {
+        performLocalDBWrite(messageID: id) { db in
+            try await db.moveThread(id, fromFolderID: nil, toFolderID: folder.id)
+        }
+        enqueueServerMutation(messageID: id, kind: .moveToFolder, providerFolderID: folder.providerID)
+    }
+
+    /// Queues a move for every message in a bulk selection (INB-10).
+    func moveToFolder(_ ids: [String], folder: FolderRecord) -> BulkApply.Outcome {
+        BulkApply.apply(ids) { id in
+            moveToFolder(id, folder: folder)
+        }
+    }
+
+    // MARK: Bulk actions (INB-10) — per-item failure reporting via BulkApply
+
+    func setFlagged(_ ids: [String], flagged: Bool) -> BulkApply.Outcome {
+        BulkApply.apply(ids) { setFlagged($0, flagged: flagged) }
+    }
+
+    func setUnread(_ ids: [String], unread: Bool) -> BulkApply.Outcome {
+        BulkApply.apply(ids) { setUnread($0, unread: unread) }
+    }
+
+    func setTrashed(_ ids: [String], trashed: Bool) -> BulkApply.Outcome {
+        BulkApply.apply(ids) { setTrashed($0, trashed: trashed) }
+    }
+
+    func setArchived(_ ids: [String], archived: Bool) -> BulkApply.Outcome {
+        BulkApply.apply(ids) { setArchived($0, archived: archived) }
+    }
+
+    func setMuted(_ ids: [String], muted: Bool) -> BulkApply.Outcome {
+        BulkApply.apply(ids) { setMuted($0, muted: muted) }
     }
 
     func setArchived(_ id: String, archived: Bool) {
@@ -638,6 +683,43 @@ final class LinkedAccounts {
                 try await db.setThreadMuted(threadID: id, accountID: accountID, muted: muted)
             } catch {
                 recordOutboxIssue("Mute change failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Pin (INB-09): pinned threads sort first in the DB snapshot query.
+    func setPinned(_ id: String, pinned: Bool) {
+        guard let db = localStore.database,
+              let accountID = id.split(separator: ":").first.map(String.init) else { return }
+        Task {
+            do {
+                try await db.setThreadPinned(threadID: id, pinned: pinned)
+            } catch {
+                recordOutboxIssue("Pin change failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Waiting on Them (INB-05): marks a thread for the queue and schedules
+    /// the follow-up reminder that powers the nudge.
+    func setWaitingOnThem(_ id: String, waiting: Bool) {
+        guard let db = localStore.database,
+              let accountID = id.split(separator: ":").first.map(String.init) else { return }
+        Task {
+            do {
+                try await db.setThreadWaitingOnThem(threadID: id, waiting: waiting)
+                if waiting {
+                    // Nudge in 3 days unless a qualifying reply arrives first
+                    // (the reconciler cancels the reminder on a reply).
+                    try await db.upsertReminder(ReminderRecord(
+                        threadID: id,
+                        accountID: accountID,
+                        dueAt: Calendar.current.date(byAdding: .day, value: 3, to: .now) ?? .now,
+                        status: "active"
+                    ))
+                }
+            } catch {
+                recordOutboxIssue("Waiting-on-Them change failed: \(error.localizedDescription)")
             }
         }
     }
@@ -821,6 +903,73 @@ final class LinkedAccounts {
             collected.append(contentsOf: batch)
         }
         return collected.sorted { ($0.received ?? .distantPast) > ($1.received ?? .distantPast) }
+    }
+
+    // MARK: Provider-side search (SRC-02/07)
+
+    /// Searches the account's INBOX on the server and returns lightweight hits.
+    /// `SearchMerger` dedupes these against local results by internet message id.
+    func remoteSearch(account: MailIdentity, text: String) async throws -> [SearchMerger.RemoteHit] {
+        guard !text.isEmpty, account.provider.mailDomain != nil else { return [] }
+        if account.provider == .outlook {
+            return try await remoteSearchOutlook(account: account, text: text)
+        }
+        let password = try CredentialVault.read(account.credentialKey)
+        let server = try await openInbox(account, secret: password)
+        do {
+            try await server.selectMailbox("INBOX")
+            let uids: [SwiftMail.UID] = try await server.search(
+                criteria: [.or(.from(text), .subject(text))],
+                sortCriteria: []
+            )
+            guard !uids.isEmpty else {
+                try? await server.disconnect()
+                return []
+            }
+            var uidSet = MessageIdentifierSet<SwiftMail.UID>()
+            for uid in uids { uidSet.insert(uid) }
+            let infos = try await server.fetchMessageInfosBulk(using: uidSet, headerFields: Self.imapRequestedHeaders)
+            try? await server.disconnect()
+            return infos.compactMap { info in
+                guard let subject = info.subject, !subject.isEmpty else { return nil }
+                let sender = info.fromAddresses.mailboxes.first
+                return SearchMerger.RemoteHit(
+                    accountID: account.id,
+                    internetMessageID: info.messageId?.description,
+                    subject: subject,
+                    sender: sender?.address ?? sender?.name ?? "",
+                    received: info.internalDate ?? info.date,
+                    snippet: ""
+                )
+            }
+        } catch {
+            try? await server.disconnect()
+            throw error
+        }
+    }
+
+    /// Graph-backed provider search for Outlook accounts (SRC-02).
+    private func remoteSearchOutlook(account: MailIdentity, text: String) async throws -> [SearchMerger.RemoteHit] {
+        let refresh = try CredentialVault.read(account.credentialKey)
+        let token = try await MicrosoftSignIn.token(refreshToken: refresh, clientID: account.oauthClientID ?? microsoftClientID)
+        if token.1 != refresh { try CredentialVault.save(token.1, for: account.credentialKey) }
+
+        let query = text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? text
+        var request = URLRequest(url: URL(string: "https://graph.microsoft.com/v1.0/me/messages?$search=\"\(query)\"&$top=25&$select=id,subject,from,receivedDateTime,bodyPreview")!)
+        request.setValue("Bearer \(token.0)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try requireSuccess(response, data: data)
+        let page = try JSONDecoder().decode(GraphPage.self, from: data)
+        return page.value.map { message in
+            SearchMerger.RemoteHit(
+                accountID: account.id,
+                internetMessageID: nil,
+                subject: message.subject ?? "",
+                sender: message.from?.emailAddress.address ?? message.from?.emailAddress.name ?? "",
+                received: message.receivedDateTime.flatMap(parseISODate),
+                snippet: message.bodyPreview ?? ""
+            )
+        }
     }
 
     /// Progressive inbox sync:
@@ -1125,6 +1274,11 @@ final class LinkedAccounts {
             "body": ["contentType": "Text", "content": String(draft.body.characters)],
             "toRecipients": try rows(draft.to), "ccRecipients": try rows(draft.cc), "bccRecipients": try rows(draft.bcc)
         ]
+        // ACC-04: an explicit alias From address overrides the account default.
+        let fromAddress = draft.from.trimmingCharacters(in: .whitespaces)
+        if !fromAddress.isEmpty, fromAddress.caseInsensitiveCompare(account.address) != .orderedSame {
+            message["from"] = ["emailAddress": ["address": fromAddress]]
+        }
         if !files.isEmpty { message["attachments"] = files }
         let payload: [String: Any] = ["message": message, "saveToSentItems": true]
         var request = URLRequest(url: URL(string: "https://graph.microsoft.com/v1.0/me/sendMail")!)
@@ -1141,7 +1295,12 @@ final class LinkedAccounts {
             let url = store.file(attachment, in: draft.id)
             return try Attachment(fileURL: url)
         }
-        let email = Email(sender: EmailAddress(address: account.address),
+        // ACC-04: an explicit alias From address overrides the account default.
+        let fromAddress = draft.from.trimmingCharacters(in: .whitespaces)
+        let sender = fromAddress.isEmpty
+            ? EmailAddress(address: account.address)
+            : EmailAddress(name: account.name, address: fromAddress)
+        let email = Email(sender: sender,
                           recipients: recipients,
                           ccRecipients: try parseAddresses(draft.cc),
                           bccRecipients: try parseAddresses(draft.bcc),

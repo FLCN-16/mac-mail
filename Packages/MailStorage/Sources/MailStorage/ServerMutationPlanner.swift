@@ -11,11 +11,14 @@ public enum ServerMutationPlanner {
         public let recordID: String
         public let kind: PendingServerMutationRecord.Kind
         public let providerUID: UInt32?
+        /// Destination mailbox name for `.moveToFolder` operations.
+        public let providerFolderID: String?
 
-        public init(recordID: String, kind: PendingServerMutationRecord.Kind, providerUID: UInt32?) {
+        public init(recordID: String, kind: PendingServerMutationRecord.Kind, providerUID: UInt32?, providerFolderID: String? = nil) {
             self.recordID = recordID
             self.kind = kind
             self.providerUID = providerUID
+            self.providerFolderID = providerFolderID
         }
     }
 
@@ -53,7 +56,7 @@ public enum ServerMutationPlanner {
                 operations.removeAll { $0.recordID == existing.id }
             }
             latestByMessage[record.messageID] = record
-            operations.append(Operation(recordID: record.id, kind: record.kind, providerUID: record.providerUID))
+            operations.append(Operation(recordID: record.id, kind: record.kind, providerUID: record.providerUID, providerFolderID: record.providerFolderID))
         }
         return Plan(supersededRecordIDs: superseded, operations: operations)
     }

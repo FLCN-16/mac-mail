@@ -1,4 +1,5 @@
 import FoundationModels
+import MailStorage
 import SwiftUI
 
 struct SenderOption: Identifiable {
@@ -18,6 +19,15 @@ struct SenderOption: Identifiable {
         id = account.id
         address = account.address
         name = account.name == account.address ? account.address.components(separatedBy: "@")[0] : account.name
+        symbol = account.provider.symbol
+        tint = account.setup.map { Color(accountRGB: $0.color) } ?? account.provider.tint
+    }
+
+    /// An alias identity on an account (ACC-04): its own From entry.
+    init(identity: IdentityRecord, account: MailIdentity) {
+        id = identity.id
+        address = identity.address
+        name = identity.displayName.isEmpty ? identity.address.components(separatedBy: "@")[0] : identity.displayName
         symbol = account.provider.symbol
         tint = account.setup.map { Color(accountRGB: $0.color) } ?? account.provider.tint
     }

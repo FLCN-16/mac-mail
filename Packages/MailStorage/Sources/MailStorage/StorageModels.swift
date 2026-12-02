@@ -410,6 +410,14 @@ public struct InboxTabRecord: Identifiable, Codable, Equatable, Sendable {
         self.cloudID = cloudID
         self.updatedAt = updatedAt
     }
+
+    /// Copy with a new enabled flag (settings toggle, INB-03).
+    public func withEnabled(_ enabled: Bool) -> Self {
+        var copy = self
+        copy.enabled = enabled
+        copy.updatedAt = .now
+        return copy
+    }
 }
 
 public struct TagRecord: Identifiable, Codable, Equatable, Sendable {

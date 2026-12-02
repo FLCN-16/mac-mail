@@ -12,7 +12,9 @@ enum DatabaseMigrations {
         Migration(version: 2, name: "message_body_downloaded_flag", sql: v2SchemaSQL),
         Migration(version: 3, name: "senders_table", sql: v3SchemaSQL),
         Migration(version: 4, name: "sender_unsubscribe_columns", sql: v4SchemaSQL),
-        Migration(version: 5, name: "pending_server_mutations", sql: v5SchemaSQL)
+        Migration(version: 5, name: "pending_server_mutations", sql: v5SchemaSQL),
+        Migration(version: 6, name: "app_preferences", sql: v6SchemaSQL),
+        Migration(version: 7, name: "pending_mutation_folder_target", sql: v7SchemaSQL)
     ]
 
     static func migrate(_ connection: SQLiteConnection) throws {
@@ -40,6 +42,21 @@ enum DatabaseMigrations {
             }
         }
     }
+
+    private static let v7SchemaSQL = """
+    -- Generic move-to-folder mutations (Phase 2.2): the destination mailbox.
+    ALTER TABLE pending_server_mutations ADD COLUMN provider_folder_id TEXT;
+    """
+
+    private static let v6SchemaSQL = """
+    -- Typed app preferences (Phase 2.1): each key stores one Codable value as
+    -- JSON so the settings screen never reads stringly UserDefaults blobs.
+    CREATE TABLE IF NOT EXISTS app_preferences (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    """
 
     private static let v1SchemaSQL = """
     -- =========================================================================
