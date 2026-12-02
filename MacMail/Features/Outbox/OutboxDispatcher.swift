@@ -87,7 +87,8 @@ final class OutboxDispatcher {
 
     /// Sends one claimed job, then records the outcome. The draft is kept on
     /// failure so the outbox UI can offer retry (CMP-10).
-    private func deliver(_ job: OutboxJobRecord) async {
+    private func deliver(_ claimed: OutboxJobRecord) async {
+        var job = claimed
         guard let db = linked.localStore.database else { return }
         do {
             let draft = try decodeDraft(job)
