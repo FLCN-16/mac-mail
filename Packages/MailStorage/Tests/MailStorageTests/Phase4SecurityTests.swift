@@ -69,8 +69,8 @@ struct Phase4SecurityTests {
         #expect(!FileManager.default.fileExists(atPath: legacyDir.appending(path: "mail.sqlite").path))
 
         // Idempotent: a second pass is a no-op.
-        #expect(!try DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(source: legacyDir, destination: sharedDir))
-        #expect(!try DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(source: legacyDir, destination: legacyDir))
+        #expect(try !DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(source: legacyDir, destination: sharedDir))
+        #expect(try !DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(source: legacyDir, destination: legacyDir))
     }
 
     @Test("Migration never overwrites an existing shared store")
@@ -86,7 +86,7 @@ struct Phase4SecurityTests {
         try FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
         try Data("shared".utf8).write(to: sharedDir.appending(path: "mail.sqlite"))
 
-        #expect(!try DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(source: legacyDir, destination: sharedDir))
+        #expect(try !DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(source: legacyDir, destination: sharedDir))
         #expect(try String(contentsOf: sharedDir.appending(path: "mail.sqlite"), encoding: .utf8) == "shared")
     }
 
