@@ -161,9 +161,19 @@ public enum DateGrouper {
 /// Bulk action reporting (INB-10): per-item outcomes so the UI can show
 /// exactly which rows failed and why, instead of one opaque error.
 public enum BulkApply {
+    public struct Failure: Equatable, Sendable {
+        public var id: String
+        public var reason: String
+
+        public init(id: String, reason: String) {
+            self.id = id
+            self.reason = reason
+        }
+    }
+
     public struct Outcome: Equatable, Sendable {
         public var applied: [String]
-        public var failures: [(id: String, reason: String)]
+        public var failures: [Failure]
 
         public var succeeded: Bool { failures.isEmpty }
         public var summary: String {
@@ -182,9 +192,9 @@ public enum BulkApply {
                 try action(id)
                 applied.append(id)
             } catch {
-                failures.append((id, error.localizedDescription))
+                failures.append(Failure(id: id, reason: error.localizedDescription))
             }
         }
-        return Outcome(applied: applied, failures: failures.map { (id: $0.0, reason: $0.1) })
+        return Outcome(applied: applied, failures: failures)
     }
 }

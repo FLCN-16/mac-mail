@@ -48,7 +48,7 @@ public enum MailImport {
         }
         let headers = parsed.headers
         func header(_ name: String) -> String? {
-            headers.first { $0.name.caseInsensitiveCompare(name) == .same }?.value
+            headers.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.value
         }
         let snippet = String(prefix((parsed.textBody ?? parsed.htmlBody ?? ""), upTo: 180))
             .trimmingCharacters(in: .whitespacesAndNewlines)
