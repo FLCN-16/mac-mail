@@ -389,6 +389,11 @@ extension MailDatabase {
         }
     }
 
+    public func deleteRule(id: String) throws {
+        // rule_verdicts rows cascade; history for a deleted rule is gone by design.
+        try conn.run("DELETE FROM rules WHERE id = ?;", arguments: [.init(id)])
+    }
+
     public func recordRuleVerdict(_ verdict: RuleVerdictRecord) throws {
         try conn.run(
             """

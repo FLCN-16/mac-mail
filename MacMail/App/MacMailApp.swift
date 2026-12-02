@@ -12,6 +12,10 @@ struct MacMailApp: App {
     @State private var mailStore = LocalMailStore.shared
     @State private var settings = AppSettingsStore()
     @State private var identities: IdentityStore
+    @State private var assistantProvider = AssistantProvider()
+    @State private var rules: RulesStore
+    @State private var followUps: FollowUpCoordinator
+    @State private var governance: AgentGovernanceStore
     @Environment(\.openWindow) private var openWindow
 
     init() {
@@ -21,6 +25,9 @@ struct MacMailApp: App {
         _store = State(initialValue: store)
         _outbox = State(initialValue: OutboxDispatcher(linked: linked, composeStore: store))
         _identities = State(initialValue: IdentityStore())
+        _rules = State(initialValue: RulesStore(linked: linked))
+        _followUps = State(initialValue: FollowUpCoordinator(linked: linked))
+        _governance = State(initialValue: AgentGovernanceStore(linked: linked))
     }
 
     var body: some Scene {
@@ -33,7 +40,15 @@ struct MacMailApp: App {
                 .environment(mailStore)
                 .environment(settings)
                 .environment(identities)
-                .task { outbox.start() }
+                .environment(assistantProvider)
+                .environment(rules)
+                .environment(followUps)
+                .environment(governance)
+                .task {
+                    outbox.start()
+                    rules.startObservingIngest()
+                    followUps.startObservingIngest()
+                }
                 .onDisappear { outbox.stop() }
         }
         .windowStyle(.hiddenTitleBar)
@@ -53,7 +68,7 @@ struct MacMailApp: App {
             }
         }
         WindowGroup("Message", id: "compose", for: UUID.self) { $id in
-            if let id { ComposeView(id: id).environment(store).environment(linked).environment(mailStore).environment(identities) }
+            if let id { ComposeView(id: id).environment(store).environment(linked).environment(mailStore).environment(identities).environment(assistantProvider) }
         }
         .defaultSize(width: 700, height: 560)
 
@@ -71,6 +86,8 @@ struct MacMailApp: App {
                 .environment(settings)
                 .environment(identities)
                 .environment(viewerPreferences)
+                .environment(rules)
+                .environment(governance)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 760, height: 560)

@@ -17,7 +17,7 @@ struct SettingsScreen: View {
     @State private var selectedPane: Pane = .accounts
 
     enum Pane: String, CaseIterable, Identifiable {
-        case accounts, viewing, composing, signatures, templates, aliases, smartTabs, appearance, privacy
+        case accounts, viewing, composing, signatures, templates, aliases, smartTabs, rules, agentGovernance, appearance, privacy
         var id: Self { self }
 
         var title: String {
@@ -29,6 +29,8 @@ struct SettingsScreen: View {
             case .templates: "Templates"
             case .aliases: "Aliases"
             case .smartTabs: "Smart Tabs"
+            case .rules: "Rules"
+            case .agentGovernance: "Agents"
             case .appearance: "Appearance"
             case .privacy: "Privacy"
             }
@@ -43,6 +45,8 @@ struct SettingsScreen: View {
             case .templates: "doc.text"
             case .aliases: "person.crop.square.badge.at"
             case .smartTabs: "rectangle.inset.filled.badge.record"
+            case .rules: "wand.and.stars"
+            case .agentGovernance: "app.badge.checkmark"
             case .appearance: "paintbrush"
             case .privacy: "hand.raised"
             }
@@ -81,6 +85,8 @@ struct SettingsScreen: View {
         case .aliases:
             return identities.identitiesByAccount.values.flatMap { $0 }.contains { matches($0.address) || matches($0.displayName) }
         case .smartTabs: return matches("smart tabs") || matches("tabs") || matches("filter")
+        case .rules: return matches("rules") || matches("automation") || matches("flag") || matches("organize")
+        case .agentGovernance: return matches("agent") || matches("grant") || matches("approval") || matches("mcp") || matches("activity")
         case .appearance: return matches("appearance") || matches("density")
         case .privacy: return matches("privacy") || matches("remote content") || matches("suspicious")
         }
@@ -100,6 +106,8 @@ struct SettingsScreen: View {
         case .templates: TemplatesPane()
         case .aliases: AliasesPane()
         case .smartTabs: SmartTabsPane()
+        case .rules: RulesSettingsView()
+        case .agentGovernance: AgentGovernanceView()
         case .appearance: AppearancePane()
         case .privacy: PrivacyPane()
         }

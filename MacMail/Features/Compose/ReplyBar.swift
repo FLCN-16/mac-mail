@@ -1,4 +1,4 @@
-import FoundationModels
+import MailCore
 import MailStorage
 import SwiftUI
 
@@ -125,6 +125,8 @@ struct ReplyBar: View {
     let forward: () -> Void
     let send: () -> Void
 
+    @Environment(AssistantProvider.self) private var assistantProvider
+
     @FocusState private var focused: Bool
     @State private var quoted = false
     @State private var assist = false
@@ -184,7 +186,7 @@ struct ReplyBar: View {
     private var assistance: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Draft a reply", systemImage: "sparkles").font(.headline)
-            if SystemLanguageModel.default.availability == .available {
+            if assistantProvider.assistant.isAvailable {
                 TextField("What would you like to say?", text: $instruction, axis: .vertical)
                     .lineLimit(2...4).disabled(request != nil)
                 if let problem { Text(problem).foregroundStyle(.red).font(.callout) }
@@ -214,15 +216,12 @@ struct ReplyBar: View {
         original = text
         problem = nil
         suggestion = ""
-        let prompt = "Received email (quoted for context):\n" + String(context.prefix(3200))
-            + "\nCurrent draft:\n" + String(text.prefix(1800)) + "\nWriter’s request:\n" + instruction
+        let contextText = "Received email (quoted for context):\n" + String(context.prefix(3200))
+            + "\nCurrent draft:\n" + String(text.prefix(1800))
         request = Task {
             defer { if !Task.isCancelled { request = nil } }
             do {
-                let session = LanguageModelSession(instructions: "Draft a concise email reply following the writer’s request. Use the received email as context only. Return just the reply body.")
-                let result = try await session.respond(to: prompt)
-                try Task.checkCancellation()
-                suggestion = result.content
+                suggestion = try await assistantProvider.assistant.draftReply(to: contextText, instruction: instruction)
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }
