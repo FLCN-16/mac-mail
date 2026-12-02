@@ -420,6 +420,7 @@ struct LinkedInboxView: View {
     @State private var pinnedThreads: Set<String> = []
     @Environment(AppSettingsStore.self) private var appSettings
     @Environment(IdentityStore.self) private var identities
+    @Environment(DeepLinkRouter.self) private var deepLinkRouter
 
     private func computeVisible(from source: [InboxEnvelope]) -> [InboxEnvelope] {
         source.filter { message in
@@ -514,6 +515,27 @@ struct LinkedInboxView: View {
         .onChange(of: currentVisible.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) {
                 self.selection = nil
+            }
+        }
+        // SYS-03: widget/notification taps land here as a pending thread id.
+        // The id is a message id (thread roots mint the id); grouped threads
+        // resolve to the newest visible sibling so the tap still lands.
+        .onChange(of: deepLinkRouter.pendingThreadID) { _, pending in
+            guard let pending else { return }
+            if currentVisible.contains(where: { $0.id == pending }) {
+                selection = pending
+                deepLinkRouter.consumeThread()
+                return
+            }
+            Task {
+                let siblings = await linked.localStore.loadThreadEnvelopes(containingMessageID: pending)
+                let target = siblings
+                    .sorted { ($0.received ?? .distantPast) > ($1.received ?? .distantPast) }
+                    .first { sibling in currentVisible.contains(where: { $0.id == sibling.id }) }
+                if let target {
+                    selection = target.id
+                    deepLinkRouter.consumeThread()
+                }
             }
         }
     }
@@ -693,11 +715,12 @@ struct LinkedInboxView: View {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 SearchResultsView(searchText: $query)
             } else if rowItems.isEmpty && !loading {
-                ContentUnavailableView(
-                    accounts.isEmpty ? "No active accounts" : "No messages",
-                    systemImage: "tray",
-                    description: Text(query.isEmpty ? "Nothing matches this view." : "Try clearing your search or filter.")
-                )
+                // UX-06: unified empty state.
+                FeatureStateView(.empty(
+                    icon: "tray",
+                    title: accounts.isEmpty ? "No active accounts" : "No messages",
+                    message: query.isEmpty ? "Nothing matches this view." : "Try clearing your search or filter."
+                ))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VirtualizedEmailList(
@@ -1175,7 +1198,8 @@ private struct SelectedEmailViewerPane: View {
                     }
                 }
             } else {
-                ContentUnavailableView("Select a message", systemImage: "envelope.open")
+                // UX-06: unified empty state for the reading pane.
+                FeatureStateView(.empty(icon: "envelope.open", title: "Select a message", message: nil))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor).opacity(0.45))
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

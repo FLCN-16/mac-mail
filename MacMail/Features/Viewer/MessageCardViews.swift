@@ -384,10 +384,15 @@ private struct MessageBodyContent: View {
     let allowRemoteImages: Bool
     let onAllowRemoteOnce: () -> Void
     let onAlwaysAllowSender: () -> Void
+    @Environment(AppSettingsStore.self) private var settings
 
     var body: some View {
         if message.hasHTML && !preferPlainText, let html = message.htmlBody, let sanitized = message.sanitizedHTML {
             VStack(alignment: .leading, spacing: 10) {
+                // SEC-04: surface phishing signals in-line, not just in the trackers popover.
+                if settings.privacy.warnOnSuspiciousLinks, !sanitized.suspiciousLinks.isEmpty {
+                    SuspiciousLinksBanner(findings: sanitized.suspiciousLinks)
+                }
                 if sanitized.hasRemoteImages && !allowRemoteImages {
                     RemoteImagesPrivacyBanner(
                         senderDisplay: message.sender.displayName,
@@ -452,6 +457,50 @@ private struct MessageBodyContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+/// SEC-04: in-line warning for links the sanitizer flagged (look-alike or
+/// punycode domains). Lists the findings; nothing executes on tap.
+private struct SuspiciousLinksBanner: View {
+    let findings: [SuspiciousLinkFinding]
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                expanded.toggle()
+            } label: {
+                Label(
+                    "\(findings.count) link(s) look suspicious — review before clicking",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.orange)
+            .accessibilityLabel("Suspicious links detected. \(findings.count) links look suspicious. Review before clicking.")
+            .accessibilityHint("Double-tap to show the flagged links.")
+
+            if expanded {
+                ForEach(findings) { finding in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(finding.url)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Text(finding.reason)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

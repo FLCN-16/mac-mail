@@ -9,10 +9,16 @@ import MailCore
 /// Central actor owning the encrypted local SQLite database (`mail.sqlite` via AES-256-GCM VFS)
 /// and encrypted attachment blob store. Uses WAL mode for concurrent read-only WidgetKit access.
 public actor MailDatabase {
-    public let databaseURL: URL?
+    // Immutable and set during init, so any isolation domain may read it.
+    nonisolated public let databaseURL: URL?
     public let blobStore: AttachmentBlobStore
     public let isEncrypted: Bool
     let conn: SQLiteConnection
+
+    /// The app group shared by the MacMail app and the MailWidgets extension
+    /// (SYS-01 fix, Docs/SurveyVerification.md finding 3). Both targets carry
+    /// the matching entitlement so the widget reads the app's database.
+    public static let sharedAppGroupID = "group.com.example.macmail"
 
     /// Default App Support / App Group directory for `mail.sqlite` and attachment blobs.
     public static func defaultContainerURL(appGroupID: String? = nil) -> URL {
@@ -363,5 +369,26 @@ public final class MailDatabaseReader: Sendable {
             args.append(.init(accountID))
         }
         return try conn.queryOne(sql, arguments: args) { try $0.int("c") } ?? 0
+    }
+
+    /// Per-account unread totals for widget account summaries (SYS-01).
+    public func fetchUnreadCountsByAccount() throws -> [String: Int] {
+        let conn = try SQLiteConnection(path: databaseURL.path, readOnly: true, encryptionKey: encryptionKey)
+        let sql = """
+            SELECT m.account_id AS account, COUNT(DISTINCT m.id) AS c
+            FROM messages m
+            LEFT JOIN message_folders mf ON mf.message_id = m.id
+            LEFT JOIN folders f ON f.id = mf.folder_id
+            WHERE m.is_unread = 1 AND (f.role IS NULL OR f.role NOT IN ('spam', 'trash'))
+            GROUP BY m.account_id
+            ORDER BY account;
+            """
+        var counts: [String: Int] = [:]
+        try conn.query(sql) { row in
+            if let account = try row.optionalString("account") {
+                counts[account] = try row.int("c")
+            }
+        }
+        return counts
     }
 }

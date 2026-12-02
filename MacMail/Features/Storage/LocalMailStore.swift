@@ -17,9 +17,21 @@ final class LocalMailStore {
     private(set) var threadCategoryByThreadID: [String: String] = [:]
     private(set) var sendersByKey: [String: SenderRecord] = [:]
 
-    init(directoryURL: URL = MailDatabase.defaultContainerURL()) {
+    init(directoryURL: URL? = nil) {
         do {
-            self.database = try MailDatabase(directoryURL: directoryURL)
+            // SYS-01 (Docs/SurveyVerification.md finding 3): the shared store
+            // lives in the app-group container so the widget can read it, with
+            // a one-time migration from the pre-Phase-4 process-local location.
+            let directory = directoryURL
+                ?? MailDatabase.defaultContainerURL(appGroupID: MailDatabase.sharedAppGroupID)
+            if directoryURL == nil {
+                try DatabaseStoreMigrator.migrateLegacyStoreIfNeeded(
+                    source: MailDatabase.defaultContainerURL(),
+                    destination: directory
+                )
+            }
+            let key = try SharedDatabaseKeyStore.loadOrCreateKey(appGroupID: MailDatabase.sharedAppGroupID)
+            self.database = try MailDatabase(directoryURL: directory, encryptionKey: key)
         } catch {
             self.database = nil
             self.initializationError = error.localizedDescription
