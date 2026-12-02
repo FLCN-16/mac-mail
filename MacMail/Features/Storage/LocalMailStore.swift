@@ -436,6 +436,7 @@ final class LocalMailStore {
         switch folderName {
         case "Flagged": filter.onlyFlagged = true
         case "To Reply": filter.onlyNeedsReply = true
+        case "Waiting on Them": filter.onlyWaitingOnThem = true
         case "Archive": filter.folderRole = .archive
         case "Sent": filter.folderRole = .sent
         case "Trash":
@@ -586,6 +587,48 @@ final class LocalMailStore {
         guard let database else { return }
         try? await database.setThreadCategory(threadID: threadID, category: category, isManualOverride: true)
         threadCategoryByThreadID[threadID] = category.lowercased()
+    }
+
+    /// IDs of threads matching a predicate, for loading pin/Waiting-on-Them
+    /// state after a list refresh (INB-05/09).
+    func threadIDs(where predicate: @Sendable (ThreadRecord) -> Bool, accountIDs: [String]) async -> Set<String> {
+        guard let database else { return [] }
+        var filter = ThreadListFilter(accountIDs: accountIDs, limit: 500)
+        filter.includeMuted = true
+        let snapshots = (try? await database.fetchThreadListSnapshots(filter: filter)) ?? []
+        return Set(snapshots.map(\.thread).filter(predicate).map(\.id))
+    }
+
+    /// First-time senders across the given accounts, pending screening (INB-06).
+    func firstTimeSenders(accountIDs: [String]) async -> [SenderRecord] {
+        guard let database else { return [] }
+        var seen = Set<String>()
+        var pending: [SenderRecord] = []
+        for accountID in accountIDs {
+            let senders = (try? await database.fetchFirstTimeSenders(accountID: accountID)) ?? []
+            for sender in senders where sender.screenerState == .pending {
+                if seen.insert(sender.email).inserted {
+                    pending.append(sender)
+                }
+            }
+        }
+        return pending
+    }
+
+    /// Screening decision (INB-06): allow trusts the sender; block marks them
+    /// blocked. Throws so the screening UI can surface failures (no silent
+    /// `try?` swallowing).
+    func applySenderPolicy(email: String, accountID: String?, allowed: Bool) async throws {
+        guard let database else {
+            throw MailStorageError.databaseUnavailable
+        }
+        try await database.updateSenderPolicy(
+            email: email,
+            accountID: accountID,
+            screenerState: allowed ? .allowed : .blocked,
+            isTrusted: allowed,
+            isBlocked: !allowed
+        )
     }
 
     private func buildEnvelope(

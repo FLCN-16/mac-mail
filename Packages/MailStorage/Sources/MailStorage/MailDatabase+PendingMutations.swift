@@ -13,6 +13,7 @@ extension MailDatabase {
             kind: PendingServerMutationRecord.Kind(
                 rawValue: try row.string("mutation")
             ) ?? .markFlagged,
+            providerFolderID: try row.optionalString("provider_folder_id"),
             createdAt: try row.date("created_at"),
             attemptCount: try row.int("attempt_count"),
             lastError: try row.optionalString("last_error")
@@ -23,18 +24,19 @@ extension MailDatabase {
     public func enqueuePendingServerMutation(_ record: PendingServerMutationRecord) throws {
         try conn.run(
             """
-            INSERT INTO pending_server_mutations (id, account_id, message_id, provider_uid, uid_validity, mutation, created_at, attempt_count, last_error)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO pending_server_mutations (id, account_id, message_id, provider_uid, uid_validity, mutation, provider_folder_id, created_at, attempt_count, last_error)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 provider_uid = excluded.provider_uid,
                 uid_validity = excluded.uid_validity,
+                provider_folder_id = excluded.provider_folder_id,
                 attempt_count = excluded.attempt_count,
                 last_error = excluded.last_error;
             """,
             arguments: [
                 .init(record.id), .init(record.accountID), .init(record.messageID),
                 .optional(record.providerUID.map(Int64.init)), .optional(record.uidValidity.map(Int64.init)),
-                .init(record.kind.rawValue), .init(record.createdAt),
+                .init(record.kind.rawValue), .optional(record.providerFolderID), .init(record.createdAt),
                 .init(record.attemptCount), .optional(record.lastError)
             ]
         )

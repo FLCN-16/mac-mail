@@ -16,6 +16,7 @@ public enum MailStorageError: Error, LocalizedError, Sendable, Equatable {
     case notFound(String)
     case conflict(String)
     case invalidPath(String)
+    case databaseUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -33,6 +34,8 @@ public enum MailStorageError: Error, LocalizedError, Sendable, Equatable {
             "Database conflict: \(reason)"
         case .invalidPath(let path):
             "Invalid storage path: \(path)"
+        case .databaseUnavailable:
+            "The local mail database is not open yet. Try again after the app finishes launching."
         }
     }
 }

@@ -15,6 +15,9 @@ public struct PendingServerMutationRecord: Codable, Equatable, Sendable, Identif
         case moveToArchive
         case moveToTrash
         case moveToInbox
+        /// Generic move to any provider folder (Phase 2.2); `providerFolderID`
+        /// carries the destination mailbox name.
+        case moveToFolder
     }
 
     public var id: String
@@ -25,6 +28,8 @@ public struct PendingServerMutationRecord: Codable, Equatable, Sendable, Identif
     public var providerUID: UInt32?
     public var uidValidity: UInt32?
     public var kind: Kind
+    /// Destination mailbox name for `.moveToFolder` moves.
+    public var providerFolderID: String?
     public var createdAt: Date
     public var attemptCount: Int
     public var lastError: String?
@@ -36,6 +41,7 @@ public struct PendingServerMutationRecord: Codable, Equatable, Sendable, Identif
         providerUID: UInt32? = nil,
         uidValidity: UInt32? = nil,
         kind: Kind,
+        providerFolderID: String? = nil,
         createdAt: Date = .now,
         attemptCount: Int = 0,
         lastError: String? = nil
@@ -46,6 +52,7 @@ public struct PendingServerMutationRecord: Codable, Equatable, Sendable, Identif
         self.providerUID = providerUID
         self.uidValidity = uidValidity
         self.kind = kind
+        self.providerFolderID = providerFolderID
         self.createdAt = createdAt
         self.attemptCount = attemptCount
         self.lastError = lastError

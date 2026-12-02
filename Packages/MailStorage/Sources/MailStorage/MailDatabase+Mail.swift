@@ -130,6 +130,24 @@ extension MailDatabase {
         )
     }
 
+    /// Removes an alias. The account's last identity is protected — every
+    /// account needs at least one sending address.
+    public func deleteIdentity(id: String) throws {
+        guard let identity = try conn.queryOne(
+            "SELECT * FROM identities WHERE id = ?;",
+            arguments: [.init(id)],
+            map: Self.mapIdentityRow
+        ) else { return }
+        let remaining = try conn.queryOne(
+            "SELECT COUNT(*) AS n FROM identities WHERE account_id = ? AND id != ?;",
+            arguments: [.init(identity.accountID), .init(id)]
+        ) { try $0.int("n") } ?? 0
+        guard remaining > 0 else {
+            throw MailStorageError.invalidData("An account needs at least one sending address.")
+        }
+        try conn.run("DELETE FROM identities WHERE id = ?;", arguments: [.init(id)])
+    }
+
     public func upsertAddress(_ address: AddressRecord) throws {
         try upsertAddressInternal(address)
     }
@@ -1020,6 +1038,11 @@ extension MailDatabase {
             arguments: args,
             map: Self.mapInboxTabRow
         )
+    }
+
+    /// Removes a user-defined smart tab (INB-03). System tabs are protected.
+    public func deleteInboxTab(id: String) throws {
+        try conn.run("DELETE FROM inbox_tabs WHERE id = ? AND is_system = 0;", arguments: [.init(id)])
     }
 
     public func upsertTag(_ tag: TagRecord) throws {

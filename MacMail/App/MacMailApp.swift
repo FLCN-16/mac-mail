@@ -1,4 +1,5 @@
 import MailCore
+import MailStorage
 import SwiftUI
 
 @main
@@ -8,6 +9,9 @@ struct MacMailApp: App {
     @State private var store: ComposeStore
     @State private var viewerPreferences = EmailViewerPreferencesStore()
     @State private var outbox: OutboxDispatcher
+    @State private var mailStore = LocalMailStore.shared
+    @State private var settings = AppSettingsStore()
+    @State private var identities: IdentityStore
     @Environment(\.openWindow) private var openWindow
 
     init() {
@@ -16,6 +20,7 @@ struct MacMailApp: App {
         _linked = State(initialValue: linked)
         _store = State(initialValue: store)
         _outbox = State(initialValue: OutboxDispatcher(linked: linked, composeStore: store))
+        _identities = State(initialValue: IdentityStore())
     }
 
     var body: some Scene {
@@ -25,6 +30,9 @@ struct MacMailApp: App {
                 .environment(linked)
                 .environment(viewerPreferences)
                 .environment(outbox)
+                .environment(mailStore)
+                .environment(settings)
+                .environment(identities)
                 .task { outbox.start() }
                 .onDisappear { outbox.stop() }
         }
@@ -38,9 +46,14 @@ struct MacMailApp: App {
                     }
                 }.keyboardShortcut("n").disabled(linked.accounts.isEmpty)
             }
+            CommandGroup(after: .appSettings) {
+                Button("MacMail Settings…") {
+                    openWindow(id: "settings")
+                }.keyboardShortcut(",")
+            }
         }
         WindowGroup("Message", id: "compose", for: UUID.self) { $id in
-            if let id { ComposeView(id: id).environment(store).environment(linked) }
+            if let id { ComposeView(id: id).environment(store).environment(linked).environment(mailStore).environment(identities) }
         }
         .defaultSize(width: 700, height: 560)
 
@@ -50,6 +63,17 @@ struct MacMailApp: App {
                 .environment(outbox)
         }
         .defaultSize(width: 560, height: 480)
+
+        WindowGroup("Settings", id: "settings") {
+            SettingsScreen()
+                .environment(linked)
+                .environment(mailStore)
+                .environment(settings)
+                .environment(identities)
+                .environment(viewerPreferences)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 760, height: 560)
     }
 }
 
