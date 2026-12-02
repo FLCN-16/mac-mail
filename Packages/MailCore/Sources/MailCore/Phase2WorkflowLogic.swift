@@ -53,11 +53,14 @@ public enum TemplateRenderer {
         _ template: String,
         variables: [String: String]
     ) -> String {
-        template.replacingOccurrences(of: "{{date}}", with: variables["date"] ?? "")
-            .replacingOccurrences(of: "{{time}}", with: variables["time"] ?? "")
-            .replacingOccurrences(of: "{{recipient}}", with: variables["recipient"] ?? "")
-            .replacingOccurrences(of: "{{sender}}", with: variables["sender"] ?? "")
-            .replacingOccurrences(of: "{{subject}}", with: variables["subject"] ?? "")
+        var out = template
+        for key in supportedVariables {
+            out = out.replacingOccurrences(of: "{{\(key)}}", with: variables[key] ?? "")
+        }
+        // Blank any remaining (unknown) placeholders so a typo'd variable
+        // never leaks into outgoing mail.
+        guard out.contains("{{") else { return out }
+        return out.replacingOccurrences(of: "\\{\\{[^}]*\\}\\}", with: "", options: .regularExpression)
     }
 
     /// Placeholders present in a template that variables did not fill — used
