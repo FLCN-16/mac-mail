@@ -53,7 +53,7 @@ struct MacMailApp: App {
             }
         }
         WindowGroup("Message", id: "compose", for: UUID.self) { $id in
-            if let id { ComposeView(id: id).environment(store).environment(linked).environment(mailStore) }
+            if let id { ComposeView(id: id).environment(store).environment(linked).environment(mailStore).environment(identities) }
         }
         .defaultSize(width: 700, height: 560)
 

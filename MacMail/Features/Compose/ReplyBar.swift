@@ -4,19 +4,28 @@ import SwiftUI
 
 struct SenderOption: Identifiable {
     let id: String
+    /// The owning linked account used for sending. For aliases this is the
+    /// account the identity belongs to, never the identity id — the send
+    /// path looks up accounts by it (ACC-04).
+    let accountID: String
     let name: String
     let address: String
     let symbol: String
     let tint: Color
 
+    /// True when this option is an alias identity rather than the account's
+    /// default address.
+    var isAlias: Bool { id != accountID }
+
     static let samples = [
-        Self(id: "Work", name: "Work", address: "work@example.com", symbol: "briefcase.fill", tint: .indigo),
-        Self(id: "Personal", name: "Personal", address: "personal@example.com", symbol: "person.fill", tint: .blue),
-        Self(id: "Studio", name: "Studio", address: "studio@example.com", symbol: "paintpalette.fill", tint: .orange)
+        Self(id: "Work", accountID: "Work", name: "Work", address: "work@example.com", symbol: "briefcase.fill", tint: .indigo),
+        Self(id: "Personal", accountID: "Personal", name: "Personal", address: "personal@example.com", symbol: "person.fill", tint: .blue),
+        Self(id: "Studio", accountID: "Studio", name: "Studio", address: "studio@example.com", symbol: "paintpalette.fill", tint: .orange)
     ]
 
     init(account: MailIdentity) {
         id = account.id
+        accountID = account.id
         address = account.address
         name = account.name == account.address ? account.address.components(separatedBy: "@")[0] : account.name
         symbol = account.provider.symbol
@@ -26,14 +35,16 @@ struct SenderOption: Identifiable {
     /// An alias identity on an account (ACC-04): its own From entry.
     init(identity: IdentityRecord, account: MailIdentity) {
         id = identity.id
+        accountID = account.id
         address = identity.address
         name = identity.displayName.isEmpty ? identity.address.components(separatedBy: "@")[0] : identity.displayName
         symbol = account.provider.symbol
         tint = account.setup.map { Color(accountRGB: $0.color) } ?? account.provider.tint
     }
 
-    private init(id: String, name: String, address: String, symbol: String, tint: Color) {
+    private init(id: String, accountID: String, name: String, address: String, symbol: String, tint: Color) {
         self.id = id
+        self.accountID = accountID
         self.name = name
         self.address = address
         self.symbol = symbol

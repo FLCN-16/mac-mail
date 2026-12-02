@@ -23,6 +23,7 @@ struct ComposeView: View {
 private struct ComposeEditor: View {
     @Bindable var store: ComposeStore
     @Environment(LinkedAccounts.self) private var linked
+    @Environment(IdentityStore.self) private var identities
     @State var draft: MailDraft
     let close: () -> Void
     private enum Field: Hashable { case to, cc, bcc, body }
@@ -94,8 +95,8 @@ private struct ComposeEditor: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     fieldLabel("From")
-                    SenderPicker(options: SenderOption.samples.filter { $0.id == draft.account } + linked.accounts.map(SenderOption.init(account:)),
-                                 selection: $draft.account)
+                    SenderPicker(options: fromOptions,
+                                 selection: fromSelection)
                     Spacer()
                     Button(showCopies ? "Hide Cc/Bcc" : "Cc/Bcc") { showCopies.toggle() }
                         .buttonStyle(.borderless)
@@ -171,6 +172,33 @@ private struct ComposeEditor: View {
                 }
             }.padding(24).frame(width: 440, height: 320)
         }
+    }
+
+    /// From options: every linked account plus the current draft account's
+    /// alias identities (ACC-04).
+    private var fromOptions: [SenderOption] {
+        var options = linked.accounts.map(SenderOption.init(account:))
+        if let account = linked.accounts.first(where: { $0.id == draft.account }),
+           let aliases = identities.identitiesByAccount[account.id] {
+            options += aliases.map { SenderOption(identity: $0, account: account) }
+        }
+        return options
+    }
+
+    /// Selection by option id: an alias is picked when its address matches
+    /// the draft's explicit From; picking an option writes the owning
+    /// account into draft.account and the address into draft.from, so the
+    /// send path keeps resolving an account (ACC-04).
+    private var fromSelection: Binding<String> {
+        Binding(
+            get: {
+                fromOptions.first { $0.isAlias && $0.address.caseInsensitiveCompare(draft.from) == .orderedSame }?.id ?? draft.account
+            },
+            set: { newID in
+                guard let option = fromOptions.first(where: { $0.id == newID }) else { return }
+                draft.account = option.accountID
+                draft.from = option.address
+            })
     }
 
     private func fieldLabel(_ label: String) -> some View {

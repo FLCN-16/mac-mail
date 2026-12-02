@@ -705,7 +705,6 @@ struct LinkedInboxView: View {
                     selectedID: selection,
                     availableTags: linked.localStore.tags,
                     allowHeaderAvatars: prefs.configuration.loadHeaderAvatars,
-                    multiSelectedIDs: bulkSelection.isEmpty ? nil : bulkSelection,
                     actions: EmailListActions(
                         onSelect: { id in
                             selection = id
@@ -765,7 +764,8 @@ struct LinkedInboxView: View {
                             }
                         },
                         isBulkSelected: { bulkSelection.contains($0) }
-                    )
+                    ),
+                    multiSelectedIDs: bulkSelection.isEmpty ? nil : bulkSelection
                 )
             }
 
@@ -1050,6 +1050,7 @@ private struct SelectedEmailViewerPane: View {
 
     @Environment(ComposeStore.self) private var store
     @Environment(LinkedAccounts.self) private var linked
+    @Environment(IdentityStore.self) private var identities
     @Environment(\.openWindow) private var openWindow
 
     @State private var selectedFullEnvelope: InboxEnvelope?
@@ -1353,12 +1354,12 @@ private struct SelectedEmailViewerPane: View {
 
     private func draft(for message: InboxEnvelope, forward: Bool) -> MailDraft {
         var draft = MailDraft()
-        draft.account = senders[message.id] ?? message.accountID
-        // ACC-04: carry the picked sender's address as the explicit From so
-        // alias replies send from the alias, not the account default.
-        if let picked = replySenderOptions(for: message).first(where: { $0.id == draft.account }) {
-            draft.from = picked.address
-        }
+        // Resolve the picked sender to its owning account and address: the
+        // send path looks up an account by draft.account and treats a
+        // differing draft.from as the alias override (ACC-04).
+        let picked = replySenderOptions(for: message).first { $0.id == (senders[message.id] ?? message.accountID) }
+        draft.account = picked?.accountID ?? message.accountID
+        draft.from = picked?.address ?? ""
         draft.kind = forward ? .forward : .reply
         draft.to = forward ? "" : message.replyAddress
         let prefix = forward ? "Fwd:" : "Re:"
