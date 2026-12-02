@@ -233,6 +233,39 @@ final class LocalMailStore {
         await refreshMetadata()
     }
 
+    // MARK: - Ingest observers (Phase 3: rules, follow-ups)
+
+    /// A message that just persisted successfully, with its final thread
+    /// assignment and heuristic category. Observers (rules engine, follow-up
+    /// coordinator) react on the main actor.
+    struct IngestedMessage: Sendable {
+        var record: MessageRecord
+        var threadID: String
+        var category: String
+    }
+
+    private var ingestObservers: [UUID: @Sendable ([IngestedMessage]) -> Void] = [:]
+
+    func addIngestObserver(_ handler: @escaping @Sendable ([IngestedMessage]) -> Void) -> UUID {
+        let id = UUID()
+        ingestObservers[id] = handler
+        return id
+    }
+
+    func removeIngestObserver(_ id: UUID) {
+        ingestObservers.removeValue(forKey: id)
+    }
+
+    private func notifyIngestObservers(_ items: [PersistedMessageBatchItem], prepared: [(item: PersistedMessageBatchItem, threadID: String, category: String)]) {
+        guard !ingestObservers.isEmpty, !items.isEmpty else { return }
+        let ingested = zip(items, prepared).map { item, entry in
+            IngestedMessage(record: item.message, threadID: item.message.threadID, category: entry.category)
+        }
+        for handler in ingestObservers.values {
+            handler(ingested)
+        }
+    }
+
     // MARK: - Envelopes Persistence & Cached Queries
 
     func persistEnvelopes(_ envelopes: [InboxEnvelope], for account: MailIdentity, folderRole: FolderRole = .inbox) async {
@@ -394,6 +427,7 @@ final class LocalMailStore {
             for entry in prepared where threadCategoryByThreadID[entry.threadID] == nil {
                 threadCategoryByThreadID[entry.threadID] = entry.category
             }
+            notifyIngestObservers(preparedItems, prepared: prepared)
         } catch {
             // Surface rather than swallow (spec: remove the silent try? pattern);
             // persistence continues so the message is never lost.

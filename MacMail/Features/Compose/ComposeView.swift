@@ -1,4 +1,4 @@
-import FoundationModels
+import MailCore
 import MailStorage
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,6 +24,7 @@ private struct ComposeEditor: View {
     @Bindable var store: ComposeStore
     @Environment(LinkedAccounts.self) private var linked
     @Environment(IdentityStore.self) private var identities
+    @Environment(AssistantProvider.self) private var assistantProvider
     @State var draft: MailDraft
     let close: () -> Void
     private enum Field: Hashable { case to, cc, bcc, body }
@@ -404,15 +405,14 @@ private struct ComposeEditor: View {
     }
 
     private func rewrite(_ instruction: String) async {
-        guard SystemLanguageModel.default.availability == .available else {
-            issue = "The on-device Apple Intelligence model is unavailable on this Mac."; return
+        guard assistantProvider.assistant.isAvailable else {
+            issue = assistantProvider.assistant.unavailableReason ?? "The on-device model is unavailable."; return
         }
         aiWorking = true
         defer { aiWorking = false }
         originalText = String(draft.body.characters)
         do {
-            let session = LanguageModelSession(instructions: "Edit email text according to the requested operation. Return only the resulting email body.")
-            suggestion = try await session.respond(to: instruction + "\n\n" + originalText).content
+            suggestion = try await assistantProvider.assistant.rewrite(originalText, instruction: instruction)
         } catch { issue = error.localizedDescription }
     }
 }

@@ -10,6 +10,10 @@ on:
     branches:
       - main
       - build/macmail-full-surface
+  # Manual dispatch so a PR can still be verified if GitHub fails to create
+  # the pull_request run (seen on PR #5: opened/synchronize/reopened events
+  # produced no run).
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
