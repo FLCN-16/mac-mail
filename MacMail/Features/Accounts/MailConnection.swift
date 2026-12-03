@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 
 struct MailIdentity: Codable, Identifiable, Equatable {
     enum Provider: String, Codable, CaseIterable, Identifiable {
-        case icloud, outlook, gmail, yahoo, fastmail
+        case icloud, outlook, gmail, yahoo, fastmail, other
         var id: Self { self }
         var title: String {
             switch self {
@@ -18,6 +18,7 @@ struct MailIdentity: Codable, Identifiable, Equatable {
             case .gmail: "Gmail"
             case .yahoo: "Yahoo Mail"
             case .fastmail: "Fastmail"
+            case .other: "Other (manual IMAP/SMTP)"
             }
         }
 
@@ -27,7 +28,7 @@ struct MailIdentity: Codable, Identifiable, Equatable {
             case .gmail: "gmail.com"
             case .yahoo: "mail.yahoo.com"
             case .fastmail: "fastmail.com"
-            case .outlook: nil
+            case .outlook, .other: nil
             }
         }
 
@@ -64,6 +65,11 @@ struct ICloudSetup: Codable, Equatable {
     var label = ""
     var color = 0x4285F4
     var includeInUnifiedInbox = true
+    // R1: per-endpoint transport security. Defaults preserve the historic
+    // behavior (IMAP implicit TLS; SMTP STARTTLS for iCloud, implicit for
+    // the rest — see openSMTP's old hardcoded `startTLS` flag).
+    var incomingSecurity: MailTransportSetting?
+    var outgoingSecurity: MailTransportSetting?
 }
 
 enum MailEndpoint: Hashable { case incoming, outgoing }
@@ -165,6 +171,42 @@ private enum CredentialVault {
 enum LinkMailError: LocalizedError {
     case message(String)
     var errorDescription: String? { if case .message(let text) = self { text } else { nil } }
+}
+
+/// R1: user-entered OAuth client IDs, stored in the Keychain. The Info.plist
+/// build settings (`GoogleOAuthClientID` / `MicrosoftOAuthClientID`) remain
+/// fallbacks for builds that ship preconfigured; an in-app entry wins.
+enum OAuthClientIDStore {
+    static let googleKeychainKey = "oauth.clientID.google"
+    static let microsoftKeychainKey = "oauth.clientID.microsoft"
+
+    static func saved(_ keychainKey: String) -> String {
+        (try? CredentialVault.read(keychainKey)) ?? ""
+    }
+
+    static func save(_ value: String, keychainKey: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { CredentialVault.delete(keychainKey); return }
+        try? CredentialVault.save(trimmed, for: keychainKey)
+    }
+
+    static func clear(_ keychainKey: String) {
+        CredentialVault.delete(keychainKey)
+    }
+
+    /// Effective Google client ID: Keychain entry first, then the build setting.
+    static var google: String {
+        let saved = saved(googleKeychainKey)
+        if !saved.isEmpty { return saved }
+        return Bundle.main.object(forInfoDictionaryKey: "GoogleOAuthClientID") as? String ?? ""
+    }
+
+    /// Effective Microsoft client ID: Keychain entry first, then the build setting.
+    static var microsoft: String {
+        let saved = saved(microsoftKeychainKey)
+        if !saved.isEmpty { return saved }
+        return Bundle.main.object(forInfoDictionaryKey: "MicrosoftOAuthClientID") as? String ?? ""
+    }
 }
 
 enum MicrosoftSignIn {
@@ -739,7 +781,7 @@ final class LinkedAccounts {
     private let key = "linkedMailAccounts"
     let localStore: LocalMailStore
     var microsoftClientID: String {
-        didSet { defaults.set(microsoftClientID, forKey: "microsoftPublicClientID") }
+        didSet { OAuthClientIDStore.save(microsoftClientID, keychainKey: OAuthClientIDStore.microsoftKeychainKey) }
     }
 
     init(defaults: UserDefaults = .standard, localStore: LocalMailStore = .shared) {
@@ -752,9 +794,15 @@ final class LinkedAccounts {
         localFlagOverrides = defaults.data(forKey: "linkedFlagOverrides").flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
         localReadOverrides = defaults.data(forKey: "linkedReadOverrides").flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
         accounts = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([MailIdentity].self, from: $0) } ?? []
-        let savedID = defaults.string(forKey: "microsoftPublicClientID") ?? ""
-        microsoftClientID = UUID(uuidString: savedID) == nil
-            ? Bundle.main.object(forInfoDictionaryKey: "MicrosoftOAuthClientID") as? String ?? "" : savedID
+        // R1: the Keychain entry (set in Settings → Accounts) wins; the
+        // Info.plist build setting is the fallback. The old UserDefaults
+        // mirror migrates into the Keychain on first launch.
+        let legacyID = defaults.string(forKey: "microsoftPublicClientID") ?? ""
+        if UUID(uuidString: legacyID) != nil, OAuthClientIDStore.saved(OAuthClientIDStore.microsoftKeychainKey).isEmpty {
+            OAuthClientIDStore.save(legacyID, keychainKey: OAuthClientIDStore.microsoftKeychainKey)
+            defaults.removeObject(forKey: "microsoftPublicClientID")
+        }
+        microsoftClientID = OAuthClientIDStore.microsoft
 
         let initialAccounts = accounts
         let initialReply = replyQueue
@@ -853,8 +901,9 @@ final class LinkedAccounts {
     }
 
     private func openInbox(_ account: MailIdentity, secret: String) async throws -> IMAPServer {
-        guard let domain = account.provider.mailDomain else { throw LinkMailError.message("Unsupported IMAP provider.") }
-        let server = IMAPServer(host: account.setup?.incomingHost ?? ("imap." + domain), port: account.setup?.incomingPort ?? 993, transportSecurity: .implicitTLS)
+        let endpoint = try Self.incomingEndpoint(for: account)
+        let server = IMAPServer(host: endpoint.host, port: endpoint.port,
+                               transportSecurity: Self.swiftMailSecurity(endpoint.security))
         try await server.connect()
         do {
             if account.provider == .gmail, let client = account.oauthClientID {
@@ -870,10 +919,9 @@ final class LinkedAccounts {
     }
 
     private func openSMTP(_ account: MailIdentity, secret: String) async throws -> SMTPServer {
-        guard let domain = account.provider.mailDomain else { throw LinkMailError.message("Unsupported SMTP provider.") }
-        let startTLS = account.provider == .icloud
-        let smtp = SMTPServer(host: account.setup?.outgoingHost ?? ("smtp." + domain), port: account.setup?.outgoingPort ?? (startTLS ? 587 : 465),
-                              transportSecurity: startTLS ? .startTLS : .implicitTLS)
+        let endpoint = try Self.outgoingEndpoint(for: account)
+        let smtp = SMTPServer(host: endpoint.host, port: endpoint.port,
+                             transportSecurity: Self.swiftMailSecurity(endpoint.security))
         try await smtp.connect()
         do {
             if account.provider == .gmail, let client = account.oauthClientID {
@@ -888,12 +936,138 @@ final class LinkedAccounts {
         } catch { try? await smtp.disconnect(); throw error }
     }
 
+    // MARK: - Endpoint resolution (R1)
+
+    /// Effective IMAP endpoint for an account: setup values first, then the
+    /// provider domain fallback (`imap.<domain>`). Manual accounts have no
+    /// domain and must carry explicit hosts.
+    static func incomingEndpoint(for account: MailIdentity) throws -> ResolvedMailEndpoint {
+        try AccountConnectionResolver.incoming(
+            domain: account.provider.mailDomain,
+            host: account.setup?.incomingHost,
+            port: account.setup?.incomingPort,
+            security: account.setup?.incomingSecurity
+        )
+    }
+
+    /// Effective SMTP endpoint. iCloud keeps its historic STARTTLS default;
+    /// every other provider defaults to implicit TLS on 465.
+    static func outgoingEndpoint(for account: MailIdentity) throws -> ResolvedMailEndpoint {
+        try AccountConnectionResolver.outgoing(
+            domain: account.provider.mailDomain,
+            host: account.setup?.outgoingHost,
+            port: account.setup?.outgoingPort,
+            security: account.setup?.outgoingSecurity,
+            providerDefaultsToSTARTTLS: account.provider == .icloud
+        )
+    }
+
+    private static func swiftMailSecurity(_ setting: MailTransportSetting) -> MailTransportSecurity {
+        switch setting {
+        case .implicitTLS: .implicitTLS
+        case .startTLS: .startTLS
+        case .unencrypted: .plainText
+        }
+    }
+
     func unlink(_ account: MailIdentity) {
         if let key = account.smtpCredentialKey { CredentialVault.delete(key) }
         CredentialVault.delete(account.credentialKey)
         accounts.removeAll { $0.id == account.id }
         persist()
         Task { await localStore.purgeAccount(id: account.id) }
+    }
+
+    // MARK: - Credential re-auth (R1)
+
+    /// Per-account connectivity diagnostic for the Accounts & diagnostics pane.
+    struct AccountDiagnostic: Equatable {
+        var incoming = MailEndpointTestResult()
+        var outgoing = MailEndpointTestResult()
+        var isSuccess: Bool { incoming.isSuccess && outgoing.isSuccess }
+    }
+
+    /// Relaunches the OAuth (or device-code) flow for an OAuth-backed account
+    /// and refreshes its stored credential in place — folders, rules, and
+    /// history survive; no unlink/relink. Password accounts reconnect through
+    /// their sign-in form instead.
+    @discardableResult
+    func reconnect(_ account: MailIdentity, from window: NSWindow) async throws -> MailIdentity {
+        switch account.provider {
+        case .outlook:
+            let clientID = account.oauthClientID ?? microsoftClientID
+            guard UUID(uuidString: clientID) != nil else {
+                throw LinkMailError.message("Add a Microsoft client ID in Settings → Accounts before reconnecting.")
+            }
+            let device = try await MicrosoftSignIn.begin(clientID: clientID)
+            let (_, refresh, access) = try await MicrosoftSignIn.complete(device)
+            return try await connect(account, secret: refresh, accessToken: access)
+        case .gmail:
+            guard !OAuthClientIDStore.google.isEmpty else {
+                throw LinkMailError.message("Add a Google client ID in Settings → Accounts before reconnecting.")
+            }
+            let auth = GoogleMailSignIn(window: window)
+            let (_, secret) = try await auth.authorize(address: account.address)
+            return try await connect(account, secret: secret)
+        default:
+            throw LinkMailError.message("This account signs in with a password. Reconnect it from its sign-in form.")
+        }
+    }
+
+    /// Saves a fresh password for a password-backed account and verifies both
+    /// endpoints before persisting — the in-place reconnect for manual and
+    /// app-password providers.
+    @discardableResult
+    func reconnect(_ account: MailIdentity, password: String, smtpPassword: String? = nil,
+                   report: (MailEndpoint, ConnectionCheck) -> Void = { _, _ in }) async throws -> MailIdentity {
+        try await connect(account, secret: password, smtpPassword: smtpPassword, report: report)
+    }
+
+    // MARK: - Per-account diagnostics (R1)
+
+    /// Tests both endpoints of an account with a real handshake and reports
+    /// latency or the error string. Outlook is Graph-only: one authenticated
+    /// Graph call validates the saved token; SMTP does not apply.
+    func runConnectionTest(_ account: MailIdentity) async -> AccountDiagnostic {
+        guard let secret = try? CredentialVault.read(account.credentialKey) else {
+            let missing = MailEndpointTestResult(errorMessage: "No saved sign-in. Reconnect this account.")
+            return AccountDiagnostic(incoming: missing, outgoing: missing)
+        }
+        if account.provider == .outlook {
+            // Graph handles both directions; one authenticated call proves
+            // the saved token works. No separate SMTP check applies.
+            let result = await Self.measureEndpoint {
+                try await Self.verifyOutlookToken(account: account, refresh: secret)
+            }
+            return AccountDiagnostic(incoming: result, outgoing: result)
+        }
+        async let incoming = Self.measureEndpoint {
+            let server = try await openInbox(account, secret: secret)
+            try await server.disconnect()
+        }
+        async let outgoing = Self.measureEndpoint {
+            let smtp = try await openSMTP(account, secret: secret)
+            try await smtp.disconnect()
+        }
+        return await AccountDiagnostic(incoming: incoming, outgoing: outgoing)
+    }
+
+    private static func measureEndpoint(_ attempt: @escaping () async throws -> Void) async -> MailEndpointTestResult {
+        let start = Date()
+        do {
+            try await attempt()
+            return MailEndpointTestResult(latencyMs: max(1, Int(Date().timeIntervalSince(start) * 1000)))
+        } catch {
+            return MailEndpointTestResult(errorMessage: error.localizedDescription)
+        }
+    }
+
+    private static func verifyOutlookToken(account: MailIdentity, refresh: String) async throws {
+        let token = try await MicrosoftSignIn.token(refreshToken: refresh, clientID: account.oauthClientID ?? "")
+        var request = URLRequest(url: URL(string: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox?$select=id")!)
+        request.setValue("Bearer \(token.0)", forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        try requireSuccess(response, data: Data())
     }
 
 

@@ -118,51 +118,276 @@ struct SettingsScreen: View {
     }
 }
 
-// MARK: - Accounts & diagnostics (ACC-09)
+// MARK: - Accounts & diagnostics (ACC-09, R1)
 
 private struct AccountsDiagnosticsPane: View {
     @Environment(LinkedAccounts.self) private var linked
     @Environment(LocalMailStore.self) private var store
     let query: String
 
+    @State private var diagnostics: [String: LinkedAccounts.AccountDiagnostic] = [:]
+    @State private var testing: Set<String> = []
+    @State private var reconnectingAccount: MailIdentity?
+    @State private var reconnectPassword = ""
+    @State private var reconnectSMTPPassword = ""
+    @State private var reconnectError: String?
+    @State private var reconnectWork: Task<Void, Never>?
+    // Bumped after a client-ID edit so the rows re-read the Keychain.
+    @State private var clientIDVersion = 0
+
     var body: some View {
         List {
-            ForEach(linked.accounts) { account in
-                let state = linked.syncStates[account.id] ?? AccountSyncState()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Circle().fill(Color(rgbaHex: account.setup?.color))
-                            .frame(width: 10, height: 10)
-                        Text(account.address).font(.headline)
-                        Spacer()
-                        Text(account.provider.title).font(.caption).foregroundStyle(.secondary)
-                    }
-                    LabeledContent("Provider", value: account.provider.title)
-                    LabeledContent("Sync status", value: String(describing: state.phase).capitalized)
-                    LabeledContent("Pending server changes", value: "\(state.pendingServerMutations)")
-                    if let error = state.lastMutationError {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.yellow)
-                    }
-                    if let error = linked.syncStates[account.id]?.lastMutationError {
-                        Text(error).font(.caption).foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Button("Re-sync & Reauthorize") {
-                            Task { await linked.propagatePendingMutations(for: account.id) }
-                        }
-                        .buttonStyle(.glass)
-                        Spacer()
-                        Button("Remove Account", role: .destructive) {
-                            linked.unlink(account)
-                        }
-                        .buttonStyle(.glass)
-                    }
-                    .padding(.top, 2)
+            Section("OAuth client IDs") {
+                OAuthClientIDRow(
+                    title: "Google",
+                    help: "Create an OAuth client ID of type “Desktop app” in Google Cloud Console, then add https://accounts.google.com as an authorized redirect via the reversed-client-ID loopback scheme.",
+                    keychainKey: OAuthClientIDStore.googleKeychainKey,
+                    effective: OAuthClientIDStore.google,
+                    placeholder: "1234567890-abc123.apps.googleusercontent.com"
+                ) { clientIDVersion += 1 }
+                OAuthClientIDRow(
+                    title: "Microsoft",
+                    help: "Create an app registration in the Microsoft Entra admin center, enable the device-code flow, and paste its public application (client) ID.",
+                    keychainKey: OAuthClientIDStore.microsoftKeychainKey,
+                    effective: OAuthClientIDStore.microsoft,
+                    placeholder: "00000000-0000-0000-0000-000000000000"
+                ) { clientIDVersion += 1 }
+            }
+            Section("Accounts") {
+                ForEach(linked.accounts) { account in
+                    AccountDiagnosticsRow(
+                        account: account,
+                        diagnostic: diagnostics[account.id],
+                        isTesting: testing.contains(account.id),
+                        onTest: { test(account) },
+                        onReconnect: { startReconnect(account) }
+                    )
                 }
-                .padding(.vertical, 4)
             }
         }
         .formStyle(.grouped)
+        .id(clientIDVersion)
+        .sheet(item: $reconnectingAccount) { account in
+            PasswordReconnectSheet(
+                account: account,
+                password: $reconnectPassword,
+                smtpPassword: $reconnectSMTPPassword,
+                error: reconnectError,
+                work: reconnectWork
+            ) {
+                reconnectWork = Task {
+                    do {
+                        try await linked.reconnect(account, password: reconnectPassword,
+                                                   smtpPassword: reconnectSMTPPassword.isEmpty ? nil : reconnectSMTPPassword)
+                        reconnectingAccount = nil
+                        reconnectPassword = ""
+                        reconnectSMTPPassword = ""
+                    } catch {
+                        reconnectError = error.localizedDescription
+                    }
+                    reconnectWork = nil
+                }
+            } onCancel: {
+                reconnectWork?.cancel()
+                reconnectingAccount = nil
+            }
+        }
+    }
+
+    private func test(_ account: MailIdentity) {
+        guard !testing.contains(account.id) else { return }
+        testing.insert(account.id)
+        Task {
+            let result = await linked.runConnectionTest(account)
+            diagnostics[account.id] = result
+            testing.remove(account.id)
+        }
+    }
+
+    /// OAuth accounts relaunch their provider flow directly; password
+    /// accounts get the in-place password sheet.
+    private func startReconnect(_ account: MailIdentity) {
+        reconnectError = nil
+        guard account.provider != .outlook && account.provider != .gmail else {
+            guard let window = NSApp.keyWindow else {
+                reconnectError = "Reopen the settings window to reconnect."
+                return
+            }
+            reconnectWork = Task {
+                do {
+                    _ = try await linked.reconnect(account, from: window)
+                } catch {
+                    reconnectError = error.localizedDescription
+                }
+                reconnectWork = nil
+            }
+            return
+        }
+        reconnectPassword = ""
+        reconnectSMTPPassword = ""
+        reconnectingAccount = account
+    }
+}
+
+/// One OAuth client ID row: shows whether it is configured, edits the
+/// Keychain-stored value in place, clears it back to the build-setting
+/// fallback.
+private struct OAuthClientIDRow: View {
+    let title: String
+    let help: String
+    let keychainKey: String
+    let effective: String
+    let placeholder: String
+    var onChange: () -> Void = {}
+
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if effective.isEmpty {
+                    Label("Not configured", systemImage: "exclamationmark.triangle").foregroundStyle(.yellow).font(.caption)
+                } else {
+                    Label("Configured", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
+                }
+            }
+            Text(help).font(.caption).foregroundStyle(.secondary)
+            if editing {
+                SecureField(placeholder, text: $draft)
+                HStack {
+                    Button("Save") {
+                        OAuthClientIDStore.save(draft, keychainKey: keychainKey)
+                        editing = false
+                        draft = ""
+                        onChange()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Cancel") { editing = false; draft = "" }
+                    if !OAuthClientIDStore.saved(keychainKey).isEmpty {
+                        Spacer()
+                        Button("Clear saved value", role: .destructive) {
+                            OAuthClientIDStore.clear(keychainKey)
+                            editing = false
+                            onChange()
+                        }
+                    }
+                }
+            } else {
+                HStack {
+                    Text(effective.isEmpty ? "Uses the build setting (empty in this build)." : "Set in this app or its build settings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(editing ? "Close" : "Edit") { editing.toggle(); draft = "" }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct AccountDiagnosticsRow: View {
+    @Environment(LinkedAccounts.self) private var linked
+    let account: MailIdentity
+    let diagnostic: LinkedAccounts.AccountDiagnostic?
+    let isTesting: Bool
+    let onTest: () -> Void
+    let onReconnect: () -> Void
+
+    var body: some View {
+        let state = linked.syncStates[account.id] ?? AccountSyncState()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Circle().fill(Color(rgbaHex: account.setup?.color))
+                    .frame(width: 10, height: 10)
+                Text(account.address).font(.headline)
+                Spacer()
+                Text(account.provider.title).font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledContent("Provider", value: account.provider.title)
+            LabeledContent("Sync status", value: syncStatusDescription(state.phase))
+            LabeledContent("Pending server changes", value: "\(state.pendingServerMutations)")
+            if let error = state.lastMutationError {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.yellow)
+            }
+            if let diagnostic {
+                endpointLine("IMAP", diagnostic.incoming)
+                endpointLine("SMTP", diagnostic.outgoing)
+            } else {
+                LabeledContent("Connection test", value: "Not tested")
+            }
+            HStack {
+                Button(isTesting ? "Testing…" : "Test connection") { onTest() }
+                    .disabled(isTesting)
+                Button("Reconnect…") { onReconnect() }
+                Spacer()
+                Button("Remove Account", role: .destructive) { linked.unlink(account) }
+            }
+            .padding(.top, 2)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func syncStatusDescription(_ phase: AccountSyncState.Phase) -> String {
+        switch phase {
+        case .idle: "Idle"
+        case .counting: "Counting messages…"
+        case .downloading: "Downloading…"
+        case .completed: "Up to date"
+        case .failed(let reason): "Failed — \(reason)"
+        }
+    }
+
+    @ViewBuilder private func endpointLine(_ label: String, _ result: MailEndpointTestResult) -> some View {
+        HStack {
+            LabeledContent(label, value: result.summary)
+            if result.isSuccess {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if result.errorMessage != nil {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+            }
+        }
+    }
+}
+
+/// In-place password reconnect for password-backed accounts (R1): the
+/// account keeps its folders, rules, and history.
+private struct PasswordReconnectSheet: View {
+    let account: MailIdentity
+    @Binding var password: String
+    @Binding var smtpPassword: String
+    let error: String?
+    let work: Task<Void, Never>?
+    let onConnect: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reconnect \(account.address)").font(.title2.weight(.semibold))
+            Text("Enter the new password to refresh this account in place. Folders, rules, and downloaded mail are kept.")
+                .foregroundStyle(.secondary)
+            SecureField("Password", text: $password)
+            SecureField("SMTP password (if different)", text: $smtpPassword)
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled)
+            }
+            HStack {
+                Button("Cancel") { onCancel() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if work != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Reconnect") { onConnect() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(password.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(22).frame(width: 420)
     }
 }
 

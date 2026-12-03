@@ -4,9 +4,7 @@ import CryptoKit
 
 @MainActor
 final class GoogleMailSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static var clientID: String {
-        Bundle.main.object(forInfoDictionaryKey: "GoogleOAuthClientID") as? String ?? ""
-    }
+    static var clientID: String { OAuthClientIDStore.google }
 
     private var session: ASWebAuthenticationSession?
     private let window: NSWindow
