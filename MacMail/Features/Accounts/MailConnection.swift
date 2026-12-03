@@ -336,7 +336,9 @@ final class LinkedAccounts {
         "DKIM-Signature", "Return-Path", "List-Unsubscribe", "List-Unsubscribe-Post",
         "List-Id", "X-Mailer", "User-Agent", "Received", "Message-ID",
         "In-Reply-To", "References",
-        "BIMI-Location", "BIMI-Indicator", "Face", "X-Image-Url", "X-Avatar-Url", "X-Sender-Avatar"
+        "BIMI-Location", "BIMI-Indicator", "Face", "X-Image-Url", "X-Avatar-Url", "X-Sender-Avatar",
+        // RCP-03: so the viewer can offer to answer read-receipt requests.
+        "Disposition-Notification-To"
     ]
 
     func syncSummary(for accountIDs: [String]) -> (downloaded: Int, remaining: Int, total: Int, isSyncing: Bool, isCounting: Bool) {
@@ -1251,10 +1253,43 @@ final class LinkedAccounts {
             try await server.logout()
             imapInfosByEnvelopeID[full.id] = info
             await localStore.persistEnvelopes([full], for: account, folderRole: .inbox)
+            // RCP-03: an inbound read receipt (message/disposition-notification
+            // part) is recorded against the original message so the sent view
+            // can show it. Best-effort: a malformed report never blocks the read.
+            await recordIncomingMDN(in: message, account: account)
             return full
         } catch {
             try? await server.logout()
             throw error
+        }
+    }
+
+    /// RCP-03: records an inbound read receipt. When the fetched message
+    /// carries a `message/disposition-notification` part, the parsed report is
+    /// persisted as a `MessageReceiptRecord` keyed to the original message id
+    /// (from `Original-Message-ID` / `In-Reply-To`), so the sent view can show
+    /// that a recipient read the message. Best-effort: failures are recorded
+    /// as an outbox-style issue, never thrown.
+    private func recordIncomingMDN(in message: SwiftMail.Message, account: MailIdentity) async {
+        guard let part = message.parts.first(where: {
+            $0.contentType.lowercased().contains("message/disposition-notification")
+        }), let data = part.data,
+           let body = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+           let report = MDN.parseReport(body) else { return }
+        let originalID = report.originalMessageID
+            ?? message.header.inReplyTo.map { ThreadHeaderScanner.sanitizeID("\($0)") }
+        guard let originalID else { return }
+        do {
+            guard let db = localStore.database else { return }
+            try await db.recordMessageReceipt(MessageReceiptRecord(
+                accountID: account.id,
+                messageID: originalID,
+                recipientAddress: report.finalRecipient ?? "",
+                receiptType: "mdn",
+                status: report.disposition.rawValue
+            ))
+        } catch {
+            recordOutboxIssue("Could not record the read receipt: \(error.localizedDescription)")
         }
     }
 
@@ -1474,15 +1509,56 @@ final class LinkedAccounts {
         let sender = fromAddress.isEmpty
             ? EmailAddress(address: account.address)
             : EmailAddress(name: account.name, address: fromAddress)
-        let email = Email(sender: sender,
+        var email = Email(sender: sender,
                           recipients: recipients,
                           ccRecipients: try parseAddresses(draft.cc),
                           bccRecipients: try parseAddresses(draft.bcc),
                           subject: draft.subject, textBody: String(draft.body.characters),
                           attachments: attachments.isEmpty ? nil : attachments)
+        // RCP-01/02: per-message opt-in read-receipt request, headers only.
+        // additionalHeaders is a public var on SwiftMail's Email (a struct) at
+        // the pinned revision; the initializer does not take it, so set it
+        // here. Swift only reports unused-var warnings, never errors, so a
+        // `var` assignment is safe even on the no-receipt path.
+        if draft.requestReadReceipt == true {
+            email.additionalHeaders = ReadReceiptHeaders.headers(replyAddress: sender.address)
+        }
         let smtp = try await openSMTP(account, secret: CredentialVault.read(account.smtpCredentialKey ?? account.credentialKey))
         defer { Task { try? await smtp.disconnect() } }
         _ = try await smtp.sendEmail(email)
+    }
+
+    /// RCP-03: sends an RFC 3798 read receipt for `message` when the sender
+    /// asked for one (`Disposition-Notification-To` in its headers). The MDN
+    /// is assembled locally (MailCore) and transmitted verbatim via the
+    /// public `sendRawMessage` — no backend, no tracking pixels. Never
+    /// automatic: the user taps the action in the reader.
+    func sendReadReceipt(for message: InboxEnvelope, from accountID: String?) async throws {
+        guard let account = accounts.first(where: { $0.id == (accountID ?? message.accountID) }) else {
+            throw MailConnectionError.accountNotFound
+        }
+        let originalID = message.internetMessageID.map { "<\($0)>" } ?? "<\(message.id)@macmail.local>"
+        let mdnID = "<\(UUID().uuidString.lowercased())@macmail.mdn>"
+        let raw = MDN.reportMessage(
+            from: account.address,
+            to: message.replyAddress,
+            originalSubject: message.subject,
+            originalMessageID: originalID,
+            disposition: .displayed,
+            finalRecipient: account.address,
+            messageID: mdnID
+        )
+        let smtp = try await openSMTP(account, secret: CredentialVault.read(account.smtpCredentialKey ?? account.credentialKey))
+        defer { Task { try? await smtp.disconnect() } }
+        _ = try await smtp.sendRawMessage(
+            raw,
+            from: EmailAddress(address: account.address),
+            to: [EmailAddress(address: message.replyAddress)]
+        )
+    }
+
+    private enum MailConnectionError: Error {
+        case accountNotFound
     }
 
     private struct GraphFolderInfo: Decodable { let totalItemCount: Int? }

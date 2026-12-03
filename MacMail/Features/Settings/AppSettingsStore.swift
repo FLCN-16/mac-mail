@@ -14,6 +14,7 @@ final class AppSettingsStore {
     private(set) var privacy: AppPreferenceKey.PrivacySettings
     private(set) var assistant: AIAssistantSettings
     private(set) var onboarding: AppPreferenceKey.OnboardingSettings
+    private(set) var notifications: AppPreferenceKey.NotificationSettings
     private(set) var lastError: String?
 
     private let localStore: LocalMailStore
@@ -26,6 +27,7 @@ final class AppSettingsStore {
         privacy = AppPreferenceKey.PrivacySettings()
         assistant = AIAssistantSettings()
         onboarding = AppPreferenceKey.OnboardingSettings()
+        notifications = AppPreferenceKey.NotificationSettings()
     }
 
     func load() async {
@@ -36,6 +38,7 @@ final class AppSettingsStore {
             privacy = (try await db.appPreference(key: AppPreferenceKey.privacy, as: AppPreferenceKey.PrivacySettings.self)) ?? privacy
             assistant = (try await db.appPreference(key: AppPreferenceKey.assistant, as: AIAssistantSettings.self)) ?? assistant
             onboarding = (try await db.appPreference(key: AppPreferenceKey.onboarding, as: AppPreferenceKey.OnboardingSettings.self)) ?? onboarding
+            notifications = (try await db.appPreference(key: AppPreferenceKey.notifications, as: AppPreferenceKey.NotificationSettings.self)) ?? notifications
         } catch {
             lastError = "Could not read settings: \(error.localizedDescription)"
         }
@@ -64,6 +67,11 @@ final class AppSettingsStore {
     func setOnboarding(_ value: AppPreferenceKey.OnboardingSettings) {
         onboarding = value
         persist(key: AppPreferenceKey.onboarding, value: value)
+    }
+
+    func setNotifications(_ value: AppPreferenceKey.NotificationSettings) {
+        notifications = value
+        persist(key: AppPreferenceKey.notifications, value: value)
     }
 
     private func persist<T: Codable & Equatable & Sendable>(key: String, value: T) {

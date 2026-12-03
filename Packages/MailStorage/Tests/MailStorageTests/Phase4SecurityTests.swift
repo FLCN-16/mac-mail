@@ -21,10 +21,10 @@ struct Phase4SecurityTests {
 
     @Test("defaultContainerURL resolves the shared app-group path when the container exists, else falls back")
     func appGroupContainerResolution() throws {
+        #if canImport(Darwin)
         let fallback = URL.applicationSupportDirectory
             .appending(path: "MacMail", directoryHint: .isDirectory)
 
-        #if canImport(Darwin)
         let groupURL = MailDatabase.defaultContainerURL(appGroupID: MailDatabase.sharedAppGroupID)
         if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: MailDatabase.sharedAppGroupID) != nil {
             // Entitlement or signed dev process present: the shared container wins.
