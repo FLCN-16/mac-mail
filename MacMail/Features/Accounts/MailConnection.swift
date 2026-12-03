@@ -1509,15 +1509,17 @@ final class LinkedAccounts {
         let sender = fromAddress.isEmpty
             ? EmailAddress(address: account.address)
             : EmailAddress(name: account.name, address: fromAddress)
-        let email = Email(sender: sender,
+        var email = Email(sender: sender,
                           recipients: recipients,
                           ccRecipients: try parseAddresses(draft.cc),
                           bccRecipients: try parseAddresses(draft.bcc),
                           subject: draft.subject, textBody: String(draft.body.characters),
                           attachments: attachments.isEmpty ? nil : attachments)
         // RCP-01/02: per-message opt-in read-receipt request, headers only.
-        // additionalHeaders is a public var on SwiftMail's Email at the pinned
-        // revision; the initializer does not take it, so set it here.
+        // additionalHeaders is a public var on SwiftMail's Email (a struct) at
+        // the pinned revision; the initializer does not take it, so set it
+        // here. Swift only reports unused-var warnings, never errors, so a
+        // `var` assignment is safe even on the no-receipt path.
         if draft.requestReadReceipt == true {
             email.additionalHeaders = ReadReceiptHeaders.headers(replyAddress: sender.address)
         }
