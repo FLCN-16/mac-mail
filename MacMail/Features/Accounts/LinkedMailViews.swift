@@ -17,6 +17,7 @@ extension MailIdentity.Provider {
         case .outlook: "rectangle.stack.fill"
         case .yahoo: "y.square.fill"
         case .fastmail: "paperplane.fill"
+        case .other: "server.rack"
         }
     }
     var tint: Color {
@@ -26,6 +27,7 @@ extension MailIdentity.Provider {
         case .outlook: .blue
         case .yahoo: .purple
         case .fastmail: .indigo
+        case .other: .gray
         }
     }
     var passwordHelp: URL? {
@@ -34,7 +36,7 @@ extension MailIdentity.Provider {
         case .gmail: URL(string: "https://myaccount.google.com/apppasswords")
         case .yahoo: URL(string: "https://login.yahoo.com/account/security")
         case .fastmail: URL(string: "https://app.fastmail.com/settings/security/devicekeys")
-        case .outlook: nil
+        case .outlook, .other: nil
         }
     }
 }
@@ -167,6 +169,10 @@ struct LinkMailAccountView: View {
         case .connected: .green
         case .failed: .red
         }
+        let securityBinding = Binding<MailTransportSetting>(
+            get: { (incoming ? setup.incomingSecurity : setup.outgoingSecurity) ?? .implicitTLS },
+            set: { if incoming { setup.incomingSecurity = $0 } else { setup.outgoingSecurity = $0 } }
+        )
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(incoming ? "Incoming · IMAP" : "Outgoing · SMTP").fontWeight(.semibold)
@@ -181,8 +187,12 @@ struct LinkMailAccountView: View {
                 Spacer()
                 TextField("Port", value: incoming ? $setup.incomingPort : $setup.outgoingPort, format: .number.grouping(.never))
                     .textFieldStyle(.plain).multilineTextAlignment(.trailing).frame(width: 42)
-                Text(incoming ? "· SSL" : "· STARTTLS").foregroundStyle(.secondary)
             }.padding(7).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            Picker("Security", selection: securityBinding) {
+                ForEach(MailTransportSetting.allCases, id: \.self) { option in
+                    Text(option.title).tag(option)
+                }
+            }.pickerStyle(.segmented).controlSize(.small)
             if case .failed(let reason) = state {
                 Text(reason).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -236,9 +246,40 @@ struct LinkMailAccountView: View {
         }.disabled(work != nil)
     }
 
+    /// R1: first-class manual IMAP/SMTP setup for providers outside the
+    /// built-in five — every field editable, including transport security.
+    private var manualForm: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Enter the IMAP and SMTP settings your mail provider gives you. Any standards-compliant mailbox works.")
+                .foregroundStyle(.secondary)
+            Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
+                GridRow {
+                    input("Email address") { TextField("name@example.com", text: $address) }
+                    input("Password") { SecureField("Account or app password", text: $password) }
+                }
+                GridRow {
+                    input("IMAP username") { TextField("Same as email", text: $setup.username) }
+                    input("SMTP username") { TextField("Same as IMAP", text: $setup.smtpUsername) }
+                }
+                GridRow { serverCard(.incoming); serverCard(.outgoing) }
+                GridRow {
+                    input("Account label") { TextField("Work", text: $setup.label) }
+                    input("SMTP password (if different)") { SecureField("Same as IMAP", text: $smtpPassword) }
+                }
+            }
+            HStack {
+                Text("Include in unified inbox")
+                Spacer()
+                Toggle("Include in unified inbox", isOn: $setup.includeInUnifiedInbox).labelsHidden().toggleStyle(.switch)
+            }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        }.disabled(work != nil)
+    }
+
     @ViewBuilder private func signIn(_ provider: MailIdentity.Provider) -> some View {
         if provider == .icloud {
             cloudForm
+        } else if provider == .other {
+            manualForm
         } else if provider == .outlook {
             if (UUID(uuidString: linked.microsoftClientID) == nil || editingClientID) && pending == nil {
                 Text("Microsoft app setup").font(.headline)
@@ -280,12 +321,13 @@ struct LinkMailAccountView: View {
     private var actionTitle: String {
         if provider == .outlook { return "Continue with Microsoft" }
         if provider == .gmail && !GoogleMailSignIn.clientID.isEmpty { return "Continue with Google" }
+        if provider == .other { return "Connect manually" }
         return "Link account"
     }
     private var ready: Bool {
         if provider == .outlook { return UUID(uuidString: linked.microsoftClientID) != nil }
         if provider == .gmail && !GoogleMailSignIn.clientID.isEmpty { return true }
-        if provider == .icloud {
+        if provider == .icloud || provider == .other {
             guard !setup.incomingHost.isEmpty, !setup.outgoingHost.isEmpty,
                   (1...65535).contains(setup.incomingPort), (1...65535).contains(setup.outgoingPort) else { return false }
         }
@@ -320,9 +362,9 @@ struct LinkMailAccountView: View {
             do {
                 let identity: MailIdentity
                 switch provider {
-                case .icloud:
+                case .icloud, .other:
                     let id = UUID().uuidString
-                    let account = MailIdentity(id: id, name: setup.label.isEmpty ? "iCloud" : setup.label,
+                    let account = MailIdentity(id: id, name: setup.label.isEmpty ? provider.title : setup.label,
                                                address: email, provider: provider, credentialKey: id, setup: setup)
                     identity = try await linked.connect(account, secret: password, smtpPassword: smtpPassword.isEmpty ? nil : smtpPassword) {
                         checks[$0] = $1
@@ -1421,12 +1463,12 @@ private struct SelectedEmailViewerPane: View {
         replyStatus[message.id] = nil
         Task {
             defer { sending.remove(message.id) }
-            do {
-                try await linked.send(draft, store: store)
-                texts[message.id] = nil
-                linked.markForReply(message.id, marked: false)
-                replyStatus[message.id] = "Reply submitted from " + (linked.accounts.first { $0.id == draft.account }?.address ?? draft.account)
-            } catch { replyStatus[message.id] = error.localizedDescription }
+            // R1: route through the durable outbox like every other send —
+            // the undo window applies and a failure stays retryable.
+            await linked.enqueueSend(draft)
+            texts[message.id] = nil
+            linked.markForReply(message.id, marked: false)
+            replyStatus[message.id] = "Reply queued from " + (linked.accounts.first { $0.id == draft.account }?.address ?? draft.account)
         }
     }
 }

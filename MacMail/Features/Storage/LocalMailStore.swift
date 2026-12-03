@@ -196,10 +196,11 @@ final class LocalMailStore {
             smtpUsername: identity.setup?.smtpUsername,
             imapHost: identity.setup?.incomingHost,
             imapPort: identity.setup?.incomingPort,
-            imapTLS: "implicitTLS",
+            imapTLS: (identity.setup?.incomingSecurity ?? .implicitTLS).rawValue,
             smtpHost: identity.setup?.outgoingHost,
             smtpPort: identity.setup?.outgoingPort,
-            smtpTLS: identity.provider == .icloud ? "startTLS" : "implicitTLS",
+            smtpTLS: (identity.setup?.outgoingSecurity
+                ?? (identity.provider == .icloud ? .startTLS : .implicitTLS)).rawValue,
             includeInUnified: identity.setup?.includeInUnifiedInbox ?? true
         )
         do {
@@ -825,6 +826,7 @@ final class LocalMailStore {
         case .outlook: 0x4285F4
         case .yahoo: 0xBC51DA
         case .fastmail: 0x8178ED
+        case .other: 0x8E8E93
         }
     }
 }

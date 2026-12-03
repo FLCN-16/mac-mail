@@ -12,6 +12,7 @@ enum RowTint: Equatable, Sendable {
     case systemBlue
     case systemPurple
     case systemIndigo
+    case systemGray
     case accent
 
     init(provider: MailIdentity.Provider?, setupColorRGB: Int?) {
@@ -25,6 +26,7 @@ enum RowTint: Equatable, Sendable {
         case .outlook: self = .systemBlue
         case .yahoo: self = .systemPurple
         case .fastmail: self = .systemIndigo
+        case .other: self = .systemGray
         case nil: self = .accent
         }
     }
@@ -43,6 +45,7 @@ enum RowTint: Equatable, Sendable {
         case .systemBlue: .systemBlue
         case .systemPurple: .systemPurple
         case .systemIndigo: .systemIndigo
+        case .systemGray: .gray
         case .accent: .controlAccentColor
         }
     }
