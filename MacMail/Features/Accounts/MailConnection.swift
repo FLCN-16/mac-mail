@@ -1042,11 +1042,11 @@ final class LinkedAccounts {
             return AccountDiagnostic(incoming: result, outgoing: result)
         }
         async let incoming = Self.measureEndpoint {
-            let server = try await openInbox(account, secret: secret)
+            let server = try await self.openInbox(account, secret: secret)
             try await server.disconnect()
         }
         async let outgoing = Self.measureEndpoint {
-            let smtp = try await openSMTP(account, secret: secret)
+            let smtp = try await self.openSMTP(account, secret: secret)
             try await smtp.disconnect()
         }
         return await AccountDiagnostic(incoming: incoming, outgoing: outgoing)
