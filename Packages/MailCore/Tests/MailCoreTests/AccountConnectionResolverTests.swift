@@ -38,7 +38,7 @@ struct AccountConnectionResolverTests {
             try AccountConnectionResolver.incoming(domain: nil, host: nil, port: nil, security: nil)
         }
         #expect(throws: AccountConnectionError.missingOutgoingHost) {
-            try AccountConnectionResolver.outgoing(domain: nil, host: "smtp.mine.dev", port: nil, security: nil, providerDefaultsToSTARTTLS: false)
+            try AccountConnectionResolver.outgoing(domain: nil, host: "   ", port: nil, security: nil, providerDefaultsToSTARTTLS: false)
         }
     }
 
