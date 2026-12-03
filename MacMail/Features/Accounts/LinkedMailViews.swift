@@ -1214,18 +1214,7 @@ private struct SelectedEmailViewerPane: View {
                     },
                     // RCP-03: the action appears only when the sender asked
                     // for a read receipt (Disposition-Notification-To header).
-                    onSendReadReceipt: ReadReceiptHeaders.requestedReplyAddress(in: message.rawHeaders) == nil
-                        ? nil
-                        : {
-                            Task {
-                                do {
-                                    try await linked.sendReadReceipt(for: message, from: message.accountID)
-                                    await MainActor.run { replyStatus[message.id] = "Read receipt sent" }
-                                } catch {
-                                    await MainActor.run { replyStatus[message.id] = "Could not send read receipt: \(error.localizedDescription)" }
-                                }
-                            }
-                        },
+                    onSendReadReceipt: makeReadReceiptAction(for: message),
                     onClose: { selection = nil }
                 )
                 .id(message.id)
@@ -1436,6 +1425,23 @@ private struct SelectedEmailViewerPane: View {
             messages: allMessages,
             isNewsletterLike: envelope.subscription
         )
+    }
+
+    /// RCP-03: the reader's "Send Read Receipt" action — present only when
+    /// the message's headers asked for one; nil otherwise. Sends the MDN and
+    /// reports the outcome in the viewer's status line.
+    private func makeReadReceiptAction(for message: InboxEnvelope) -> (() async -> Void)? {
+        guard ReadReceiptHeaders.requestedReplyAddress(in: message.rawHeaders) != nil else { return nil }
+        return {
+            Task {
+                do {
+                    try await linked.sendReadReceipt(for: message, from: message.accountID)
+                    await MainActor.run { replyStatus[message.id] = "Read receipt sent" }
+                } catch {
+                    await MainActor.run { replyStatus[message.id] = "Could not send read receipt: \(error.localizedDescription)" }
+                }
+            }
+        }
     }
 
     private func openUnsubscribeCompose(url: URL, fromAccountID: String) {

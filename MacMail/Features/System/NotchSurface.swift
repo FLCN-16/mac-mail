@@ -1,6 +1,7 @@
 import AppKit
 import MailCore
 import MailStorage
+import Observation
 import SwiftUI
 import Intents
 
@@ -17,6 +18,7 @@ import Intents
 /// suppresses notifications for this app, the notch stays down and the
 /// standard notification (already Focus-filtered by the system) is the
 /// fallback.
+@Observable
 @MainActor
 final class NotchSurfaceController {
     /// One notch at a time; a newer arrival replaces the older content.
