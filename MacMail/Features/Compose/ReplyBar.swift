@@ -165,7 +165,7 @@ struct ReplyBar: View {
                 .accessibilityLabel("Reply to " + recipient).padding(13)
             HStack(spacing: 8) {
                 Button { assist = true } label: { Image(systemName: "sparkles") }
-                    .buttonStyle(.glass).accessibilityLabel("Draft a reply").help("Draft a reply with Apple Intelligence")
+                    .buttonStyle(.glass).accessibilityLabel("Draft a reply").help("Draft a reply — \(assistantProvider.settings.disclosure)")
                     .popover(isPresented: $assist) { assistance }
                 Spacer(minLength: 0)
                 SenderPicker(options: options, selection: $sender).frame(maxWidth: 116, alignment: .trailing)
@@ -186,6 +186,8 @@ struct ReplyBar: View {
     private var assistance: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Draft a reply", systemImage: "sparkles").font(.headline)
+            Text(assistantProvider.settings.disclosure)
+                .font(.caption2).foregroundStyle(.tertiary)
             if assistantProvider.assistant.isAvailable {
                 TextField("What would you like to say?", text: $instruction, axis: .vertical)
                     .lineLimit(2...4).disabled(request != nil)

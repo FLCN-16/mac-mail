@@ -68,7 +68,21 @@ public enum AppPreferenceKey {
         }
     }
 
+    /// First-run onboarding completion (R2). A separate key so existing
+    /// `app.general` JSON keeps decoding unchanged.
+    public struct OnboardingSettings: Codable, Equatable, Sendable {
+        public var completedAt: Date?
+
+        public init(completedAt: Date? = nil) {
+            self.completedAt = completedAt
+        }
+
+        public var isCompleted: Bool { completedAt != nil }
+    }
+
     public static let general = "app.general"
     public static let appearance = "app.appearance"
     public static let privacy = "app.privacy"
+    public static let assistant = "app.assistant"
+    public static let onboarding = "app.onboarding"
 }

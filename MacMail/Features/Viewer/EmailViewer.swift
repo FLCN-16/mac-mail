@@ -488,9 +488,11 @@ struct EmailViewer: View {
 
             Divider()
 
-            Text("On-Device Assistant")
+            Text("Mail Assistant")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+            Text(assistantProvider.settings.disclosure)
+                .font(.caption2).foregroundStyle(.tertiary)
 
             if assistantProvider.assistant.isAvailable {
                 Button {
