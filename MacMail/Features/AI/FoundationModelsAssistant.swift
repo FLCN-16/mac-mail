@@ -79,16 +79,3 @@ struct FoundationModelsAssistant: MailAssistant {
         }
     }
 }
-
-/// Observable environment holder so SwiftUI views consume a `MailAssistant`
-/// without knowing the implementation. The fake can be swapped in for
-/// previews and tests.
-@MainActor
-@Observable
-final class AssistantProvider {
-    let assistant: any MailAssistant
-
-    init(assistant: any MailAssistant = FoundationModelsAssistant()) {
-        self.assistant = assistant
-    }
-}

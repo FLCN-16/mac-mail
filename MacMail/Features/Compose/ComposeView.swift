@@ -318,10 +318,12 @@ private struct ComposeEditor: View {
                 }.padding().frame(width: 300, height: 190)
             }
             Menu {
-                ForEach(["Polish wording", "Make shorter", "Draft from notes"], id: \.self) { instruction in
-                    Button(instruction) { Task { await rewrite(instruction) } }
+                Section(assistantProvider.settings.disclosure) {
+                    ForEach(["Polish wording", "Make shorter", "Draft from notes"], id: \.self) { instruction in
+                        Button(instruction) { Task { await rewrite(instruction) } }
+                    }
+                    Button("Translate…") { chooseLanguage = true }
                 }
-                Button("Translate…") { chooseLanguage = true }
             } label: { Image(systemName: "sparkles") }
             .popover(isPresented: $chooseLanguage) {
                 VStack {
@@ -332,7 +334,7 @@ private struct ComposeEditor: View {
                     }.disabled(language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.padding().frame(width: 240)
             }
-            .help("Apple Intelligence writing tools").disabled(aiWorking || draft.body.characters.isEmpty)
+            .help("AI writing tools — \(assistantProvider.settings.disclosure)").disabled(aiWorking || draft.body.characters.isEmpty)
             Spacer()
             Button { scheduling = true } label: { Image(systemName: "clock") }.help("Queue for later")
                 .popover(isPresented: $scheduling) {
@@ -406,7 +408,8 @@ private struct ComposeEditor: View {
 
     private func rewrite(_ instruction: String) async {
         guard assistantProvider.assistant.isAvailable else {
-            issue = assistantProvider.assistant.unavailableReason ?? "The on-device model is unavailable."; return
+            issue = assistantProvider.assistant.unavailableReason ?? "The assistant is unavailable."
+            return
         }
         aiWorking = true
         defer { aiWorking = false }

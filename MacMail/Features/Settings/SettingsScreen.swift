@@ -18,12 +18,13 @@ struct SettingsScreen: View {
     @State private var selectedPane: Pane = .accounts
 
     enum Pane: String, CaseIterable, Identifiable {
-        case accounts, viewing, composing, signatures, templates, aliases, smartTabs, rules, agentGovernance, appearance, shortcuts, privacy
+        case accounts, ai, viewing, composing, signatures, templates, aliases, smartTabs, rules, agentGovernance, appearance, shortcuts, privacy
         var id: Self { self }
 
         var title: String {
             switch self {
             case .accounts: "Accounts"
+            case .ai: "AI"
             case .viewing: "Viewing"
             case .composing: "Composing"
             case .signatures: "Signatures"
@@ -41,6 +42,7 @@ struct SettingsScreen: View {
         var systemImage: String {
             switch self {
             case .accounts: "envelopes"
+            case .ai: "sparkles"
             case .viewing: "eye"
             case .composing: "pencil.and.list.clipboard"
             case .signatures: "signature"
@@ -81,6 +83,7 @@ struct SettingsScreen: View {
     private func paneMatchesContent(_ pane: Pane) -> Bool {
         switch pane {
         case .accounts: return linked.accounts.contains { matches($0.address) || matches($0.name) }
+        case .ai: return matches("AI") || matches("assistant") || matches("model") || matches("provider") || matches("consent")
         case .viewing: return matches("viewer") || matches("remote images") || matches("plain text")
         case .composing: return matches("undo send") || matches("delay")
         case .signatures: return identities.signatures.contains { matches($0.name) || matches($0.plainBody) }
@@ -104,6 +107,7 @@ struct SettingsScreen: View {
     private var detail: some View {
         switch selectedPane {
         case .accounts: AccountsDiagnosticsPane(query: query)
+        case .ai: AIPane()
         case .viewing: ViewingPane()
         case .composing: ComposingPane()
         case .signatures: SignaturesPane()
@@ -124,6 +128,7 @@ struct SettingsScreen: View {
 private struct AccountsDiagnosticsPane: View {
     @Environment(LinkedAccounts.self) private var linked
     @Environment(LocalMailStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
     let query: String
 
     @State private var diagnostics: [String: LinkedAccounts.AccountDiagnostic] = [:]
@@ -163,6 +168,14 @@ private struct AccountsDiagnosticsPane: View {
                         onTest: { test(account) },
                         onReconnect: { startReconnect(account) }
                     )
+                }
+            }
+            // R2: the onboarding flow is reachable again from here for
+            // users who skipped it or want a guided setup for the next
+            // account.
+            Section("Guided setup") {
+                Button("Set up an account with the guided flow…") {
+                    openWindow(id: "onboarding")
                 }
             }
         }
@@ -395,6 +408,153 @@ private struct PasswordReconnectSheet: View {
 // MARK: - Simple panes
 
 // MARK: - Signatures, Templates & Aliases panes (2.4)
+
+// MARK: - AI provider choice (AI-06, AI-10, R2)
+
+/// Provider, model, base URL, and API-key configuration for the assistant,
+/// with the explicit cloud consent gate. Saves go through the settings store
+/// and immediately rebuild the active `AssistantProvider`.
+private struct AIPane: View {
+    @Environment(AppSettingsStore.self) private var settings
+    @Environment(AssistantProvider.self) private var assistantProvider
+
+    @State private var apiKeyDraft = ""
+    // Bumped after a Keychain write so the status row re-reads the store.
+    @State private var keyVersion = 0
+
+    private var configured: AIAssistantSettings { settings.assistant }
+
+    var body: some View {
+        Form {
+            Picker("Provider", selection: Binding(
+                get: { configured.provider },
+                set: { select($0) }
+            )) {
+                ForEach(AIProviderKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            Text(configured.provider.summary)
+                .font(.callout).foregroundStyle(.secondary)
+
+            if configured.provider != .appleOnDevice {
+                Section("Model") {
+                    TextField("Model name (e.g. gpt-4o, claude-sonnet-4-5, llama3)", text: Binding(
+                        get: { configured.modelID },
+                        set: { save(configured.withModelID($0)) }
+                    ))
+                    TextField(baseURLPrompt, text: Binding(
+                        get: { configured.baseURL },
+                        set: { save(configured.withBaseURL($0)) }
+                    ))
+                }
+
+                Section("API key") {
+                    if configured.provider == .openAICompatible, !configured.isCloud {
+                        Text("A local server needs no API key.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        SecureField("API key", text: $apiKeyDraft)
+                            .onSubmit(saveKey)
+                        HStack {
+                            Button("Save to Keychain") { saveKey() }
+                                .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            if keySaved {
+                                Label("Saved in Keychain", systemImage: "checkmark.seal.fill")
+                                    .font(.callout).foregroundStyle(.green)
+                            } else {
+                                Text("No API key saved").font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
+                        if keySaved {
+                            Button("Remove API key", role: .destructive) {
+                                AIAssistantConfig.storeAPIKey("", for: configured.provider, in: AIKeychainSecretStore())
+                                apiKeyDraft = ""
+                                keyVersion += 1
+                                rebuildAssistant()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section("Privacy") {
+                if configured.isCloud {
+                    Text("Summaries, drafts, and suggestions are generated by “\(configured.provider.title)”. Message content — body text, subjects, and sender names — will be sent from this Mac to that provider.")
+                        .font(.callout)
+                    Toggle("Allow message content to be sent to \(configured.provider.title)", isOn: Binding(
+                        get: { configured.isConsented },
+                        set: { allowed in
+                            var updated = configured
+                            if allowed { updated.acceptConsent() } else { updated.revokeConsent() }
+                            save(updated)
+                        }
+                    ))
+                } else {
+                    Label("Message content never leaves this Mac.", systemImage: "checkmark.shield.fill")
+                        .font(.callout).foregroundStyle(.green)
+                }
+            }
+
+            Section("Active") {
+                LabeledContent("Assistant", value: assistantProvider.settings.disclosure)
+            }
+        }
+        .formStyle(.grouped)
+        .id(keyVersion)
+    }
+
+    private var baseURLPrompt: String {
+        "Base URL (\(configured.provider.defaultBaseURL ?? "required for local servers"))"
+    }
+
+    private var keySaved: Bool {
+        guard let key = AIAssistantConfig.keychainKey(for: configured.provider) else { return false }
+        return !(AIKeychainSecretStore().secret(forKey: key) ?? "").isEmpty
+    }
+
+    private func select(_ kind: AIProviderKind) {
+        apiKeyDraft = ""
+        save(configured.withProvider(kind))
+    }
+
+    private func saveKey() {
+        AIAssistantConfig.storeAPIKey(apiKeyDraft, for: configured.provider, in: AIKeychainSecretStore())
+        apiKeyDraft = ""
+        keyVersion += 1
+        rebuildAssistant()
+    }
+
+    private func save(_ value: AIAssistantSettings) {
+        settings.setAssistant(value)
+        rebuildAssistant()
+    }
+
+    private func rebuildAssistant() {
+        assistantProvider.apply(settings.assistant)
+    }
+}
+
+extension AIAssistantSettings {
+    func withProvider(_ kind: AIProviderKind) -> AIAssistantSettings {
+        var copy = self
+        copy.provider = kind
+        if copy.consentProvider != kind { copy.revokeConsent() }
+        return copy
+    }
+
+    func withModelID(_ model: String) -> AIAssistantSettings {
+        var copy = self
+        copy.modelID = model
+        return copy
+    }
+
+    func withBaseURL(_ url: String) -> AIAssistantSettings {
+        var copy = self
+        copy.baseURL = url
+        return copy
+    }
+}
 
 private struct SignaturesPane: View {
     @Environment(IdentityStore.self) private var identities

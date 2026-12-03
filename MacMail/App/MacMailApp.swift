@@ -75,6 +75,13 @@ struct MacMailApp: App {
                     followUps.startObservingIngest()
                     badges.start()
                     notifications.requestAuthorizationIfNeeded()
+                    // R2: assistant choice and first-run onboarding need the
+                    // persisted preferences before any decision is made.
+                    await settings.load()
+                    await assistantProvider.loadPersisted()
+                    if linked.accounts.isEmpty && !settings.onboarding.isCompleted {
+                        openWindow(id: "onboarding")
+                    }
                 }
                 .onDisappear {
                     outbox.stop()
@@ -120,9 +127,20 @@ struct MacMailApp: App {
                 .environment(viewerPreferences)
                 .environment(rules)
                 .environment(governance)
+                .environment(assistantProvider)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 760, height: 560)
+
+        // R2: first-run onboarding and guided account setup.
+        WindowGroup("Welcome", id: "onboarding") {
+            OnboardingView()
+                .environment(linked)
+                .environment(settings)
+                .environment(assistantProvider)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 560, height: 480)
 
         MenuBarExtra("MacMail", systemImage: "tray.fill") {
             MailMenuBarContent()
