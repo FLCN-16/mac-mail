@@ -85,7 +85,7 @@ final class AssistantProvider {
     /// on launch keeps the first-run default (Apple on-device) until then.
     func loadPersisted(localStore: LocalMailStore = .shared) async {
         guard let db = localStore.database else { return }
-        if let saved = try? await db.appPreference(key: AppPreferenceKey.assistant, as: AIAssistantSettings.self), let saved {
+        if let saved = try? await db.appPreference(key: AppPreferenceKey.assistant, as: AIAssistantSettings.self) {
             apply(saved)
         }
     }
