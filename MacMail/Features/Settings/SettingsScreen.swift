@@ -519,7 +519,7 @@ private struct AIPane: View {
     }
 
     private func saveKey() {
-        AIAssistantConfig.storeAPIKey(apiKeyDraft, for: configured.provider, in: AIKeychainSecretStore.self)
+        AIAssistantConfig.storeAPIKey(apiKeyDraft, for: configured.provider, in: AIKeychainSecretStore())
         apiKeyDraft = ""
         keyVersion += 1
         rebuildAssistant()

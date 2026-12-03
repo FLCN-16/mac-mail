@@ -1,5 +1,6 @@
 import Foundation
 import MailCore
+import MailStorage
 import Observation
 import Security
 

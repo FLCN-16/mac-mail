@@ -173,7 +173,9 @@ public struct AIAssistantSettings: Codable, Equatable, Sendable {
         }
     }
 
-    var trimmedModelID: String {
+    /// Model ID with surrounding whitespace removed; safe to use as the
+    /// request's model field and in the assistant disclosure.
+    public var trimmedModelID: String {
         modelID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
