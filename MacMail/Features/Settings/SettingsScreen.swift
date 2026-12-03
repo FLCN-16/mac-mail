@@ -1,3 +1,4 @@
+import AppKit
 import MailCore
 import MailStorage
 import SwiftUI
