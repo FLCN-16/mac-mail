@@ -336,6 +336,15 @@ private struct ComposeEditor: View {
             }
             .help("AI writing tools — \(assistantProvider.settings.disclosure)").disabled(aiWorking || draft.body.characters.isEmpty)
             Spacer()
+            // RCP-01: per-message read-receipt request, off by default.
+            Button {
+                draft.requestReadReceipt = !(draft.requestReadReceipt ?? false)
+            } label: {
+                Image(systemName: draft.requestReadReceipt == true ? "arrowshape.turn.up.right.badge.clock.fill" : "arrowshape.turn.up.right.badge.clock")
+            }
+            .help(draft.requestReadReceipt == true
+                  ? "Read receipt requested for this message"
+                  : "Request a read receipt for this message")
             Button { scheduling = true } label: { Image(systemName: "clock") }.help("Queue for later")
                 .popover(isPresented: $scheduling) {
                     VStack {

@@ -19,6 +19,7 @@ struct MacMailApp: App {
     @State private var deepLinkRouter: DeepLinkRouter
     @State private var notifications: NotificationCoordinator
     @State private var badges: UnreadBadgeController
+    @State private var notch: NotchSurfaceController
     @Environment(\.openWindow) private var openWindow
 
     init() {
@@ -36,7 +37,9 @@ struct MacMailApp: App {
         _deepLinkRouter = State(initialValue: router)
         _notifications = State(initialValue: notifications)
         _badges = State(initialValue: UnreadBadgeController())
+        _notch = State(initialValue: NotchSurfaceController(linked: linked, composeStore: store))
         outbox.notificationCoordinator = notifications
+        notch.notificationCoordinator = notifications
     }
 
     var body: some Scene {
@@ -55,6 +58,7 @@ struct MacMailApp: App {
                 .environment(governance)
                 .environment(deepLinkRouter)
                 .environment(badges)
+                .environment(notch)
                 .onOpenURL { url in
                     guard let link = MacMailDeepLink.parse(url) else { return }
                     switch link {
@@ -82,6 +86,12 @@ struct MacMailApp: App {
                     if linked.accounts.isEmpty && !settings.onboarding.isCompleted {
                         openWindow(id: "onboarding")
                     }
+                }
+                // NCH-01/02: quick reply from the notch opens the compose
+                // window for the draft the notch created.
+                .onReceive(NotificationCenter.default.publisher(for: .openComposeWindow)) { note in
+                    guard let id = note.userInfo?["draftID"] as? UUID else { return }
+                    openWindow(id: "compose", value: id)
                 }
                 .onDisappear {
                     outbox.stop()

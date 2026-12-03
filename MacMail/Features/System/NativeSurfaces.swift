@@ -128,6 +128,24 @@ final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate 
         }
     }
 
+    /// NCH-07: the standard-notification fallback for a new message — used
+    /// when the notch surface is disabled or Focus suppresses the notch. The
+    /// system applies the user's Focus settings to this notification itself.
+    func postNewMail(subject: String, sender: String, threadID: String) {
+        let content = UNMutableNotificationContent()
+        content.title = sender
+        content.body = subject
+        content.userInfo = [Self.threadIDKey: threadID]
+        let request = UNNotificationRequest(
+            identifier: UUID().uuidString,
+            content: content,
+            trigger: nil
+        )
+        Task {
+            try? await UNUserNotificationCenter.current().add(request)
+        }
+    }
+
     /// Delegate: notification taps carrying a thread id deep-link to it.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,

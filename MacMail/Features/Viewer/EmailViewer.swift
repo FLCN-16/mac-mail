@@ -30,6 +30,8 @@ struct EmailViewer: View {
     let onSnooze: (Date?) -> Void
     let onOneClickUnsubscribe: (URL) async throws -> Void
     let onMailtoUnsubscribe: (URL) -> Void
+    /// RCP-03: present when the sender asked for a read receipt; sends the MDN.
+    var onSendReadReceipt: (() async -> Void)? = nil
     let onClose: () -> Void
 
     @Environment(EmailViewerPreferencesStore.self) private var prefs
@@ -485,6 +487,19 @@ struct EmailViewer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
+
+            // RCP-03: the sender asked for a read receipt — offer to send it.
+            // Never automatic; the user decides per message.
+            if let onSendReadReceipt {
+                Button {
+                    showMorePopover = false
+                    Task { await onSendReadReceipt() }
+                } label: {
+                    Label("Send Read Receipt", systemImage: "checkmark.rectangle.stack")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+            }
 
             Divider()
 

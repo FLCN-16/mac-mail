@@ -80,9 +80,20 @@ public enum AppPreferenceKey {
         public var isCompleted: Bool { completedAt != nil }
     }
 
+    /// NCH-08: notch-surface and notification preferences. A separate key so
+    /// existing `app.general` JSON keeps decoding unchanged (onboarding precedent).
+    public struct NotificationSettings: Codable, Equatable, Sendable {
+        public var notchSurfaceEnabled: Bool
+
+        public init(notchSurfaceEnabled: Bool = true) {
+            self.notchSurfaceEnabled = notchSurfaceEnabled
+        }
+    }
+
     public static let general = "app.general"
     public static let appearance = "app.appearance"
     public static let privacy = "app.privacy"
     public static let assistant = "app.assistant"
     public static let onboarding = "app.onboarding"
+    public static let notifications = "app.notifications"
 }

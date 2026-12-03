@@ -460,9 +460,14 @@ struct LinkedInboxView: View {
     @State private var lastBulkOutcome: BulkApply.Outcome?
     @State private var waitingOnThem: Set<String> = []
     @State private var pinnedThreads: Set<String> = []
+    // NCH-01: message ids seen this session; the first sync pass seeds this
+    // set silently, later arrivals are announced on the notch surface.
+    @State private var seenMessageIDs: Set<String> = []
+    @State private var doneInitialSync = false
     @Environment(AppSettingsStore.self) private var appSettings
     @Environment(IdentityStore.self) private var identities
     @Environment(DeepLinkRouter.self) private var deepLinkRouter
+    @Environment(NotchSurfaceController.self) private var notch
 
     private func computeVisible(from source: [InboxEnvelope]) -> [InboxEnvelope] {
         source.filter { message in
@@ -1085,6 +1090,15 @@ struct LinkedInboxView: View {
                     existing.append(contentsOf: batch)
                     existing.sort { ($0.received ?? .distantPast) > ($1.received ?? .distantPast) }
                     pages[account.id] = existing
+                    // NCH-01: the first pass seeds silently; later passes
+                    // announce genuinely new unread mail on the notch surface.
+                    let fresh = batch.filter { linked.isUnread($0) && !seenMessageIDs.contains($0.id) }
+                    if doneInitialSync {
+                        for envelope in fresh {
+                            notch.announce(envelope: envelope, account: account, notchEnabled: appSettings.notifications.notchSurfaceEnabled)
+                        }
+                    }
+                    seenMessageIDs.formUnion(batch.map(\.id))
                     scheduleLoadCached()
                 }
             } catch is CancellationError {
@@ -1096,6 +1110,8 @@ struct LinkedInboxView: View {
         }
         await loadCached()
         inboxError = errors.isEmpty ? nil : errors.joined(separator: "\n")
+        // NCH-01: the first completed pass seeds the seen-set silently.
+        doneInitialSync = true
     }
 }
 
@@ -1196,6 +1212,20 @@ private struct SelectedEmailViewerPane: View {
                             await linked.localStore.markSenderUnsubscribed(email: senderAddr, accountID: message.accountID)
                         }
                     },
+                    // RCP-03: the action appears only when the sender asked
+                    // for a read receipt (Disposition-Notification-To header).
+                    onSendReadReceipt: ReadReceiptHeaders.requestedReplyAddress(in: message.rawHeaders) == nil
+                        ? nil
+                        : {
+                            Task {
+                                do {
+                                    try await linked.sendReadReceipt(for: message, from: message.accountID)
+                                    await MainActor.run { replyStatus[message.id] = "Read receipt sent" }
+                                } catch {
+                                    await MainActor.run { replyStatus[message.id] = "Could not send read receipt: \(error.localizedDescription)" }
+                                }
+                            }
+                        },
                     onClose: { selection = nil }
                 )
                 .id(message.id)

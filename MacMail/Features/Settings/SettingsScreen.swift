@@ -85,7 +85,7 @@ struct SettingsScreen: View {
         case .accounts: return linked.accounts.contains { matches($0.address) || matches($0.name) }
         case .ai: return matches("AI") || matches("assistant") || matches("model") || matches("provider") || matches("consent")
         case .viewing: return matches("viewer") || matches("remote images") || matches("plain text")
-        case .composing: return matches("undo send") || matches("delay")
+        case .composing: return matches("undo send") || matches("delay") || matches("notch") || matches("new mail") || matches("quick actions")
         case .signatures: return identities.signatures.contains { matches($0.name) || matches($0.plainBody) }
         case .templates: return identities.templates.contains { matches($0.name) || matches($0.bodyTemplate) }
         case .aliases:
@@ -95,7 +95,7 @@ struct SettingsScreen: View {
         case .agentGovernance: return matches("agent") || matches("grant") || matches("approval") || matches("mcp") || matches("activity")
         case .appearance: return matches("appearance") || matches("density")
         case .shortcuts: return matches("shortcut") || matches("keyboard") || matches("preset")
-        case .privacy: return matches("privacy") || matches("outbound") || matches("dashboard") || matches("remote content") || matches("suspicious")
+        case .privacy: return matches("privacy") || matches("outbound") || matches("dashboard") || matches("remote content") || matches("suspicious") || matches("read receipt") || matches("disposition")
         }
     }
 
@@ -725,6 +725,15 @@ private struct ComposingPane: View {
                 get: { settings.general.autoCheckForNewMail },
                 set: { settings.setGeneral(settings.general.withAutoCheck($0)) }
             ))
+            // NCH-08: notch surface on/off. Off (or Focus suppression) falls
+            // back to the standard notification path.
+            Toggle("Show new-mail notch with quick actions", isOn: Binding(
+                get: { settings.notifications.notchSurfaceEnabled },
+                set: { settings.setNotifications(AppPreferenceKey.NotificationSettings(notchSurfaceEnabled: $0)) }
+            ))
+            Text("When disabled, new mail arrives as a standard notification instead.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
     }
@@ -774,6 +783,12 @@ private struct PrivacyPane: View {
             // SEC-09: every category of outbound request in one place.
             Section("Outbound data paths") {
                 PrivacyDashboardView()
+            }
+            // RCP-05: read-receipt disclosure — headers only, no tracking.
+            Section("Read receipts") {
+                Text("When you ask for a read receipt, MacMail adds a Disposition-Notification-To header to that message. The recipient's mail app may send back a notice that the message was displayed. No tracking pixels or open-detection links are ever added, and incoming receipts are stored only in your local database.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

@@ -24,6 +24,9 @@ struct MailDraft: Codable, Identifiable, Equatable {
     var queuedFor: Date?
     /// Explicit From address (ACC-04). Empty means the account default.
     var from = ""
+    /// RCP-01: per-message read-receipt request (Disposition-Notification-To).
+    /// Optional so previously persisted drafts decode unchanged; off by default.
+    var requestReadReceipt: Bool?
 
     var title: String { subject.isEmpty ? "Untitled message" : subject }
 
